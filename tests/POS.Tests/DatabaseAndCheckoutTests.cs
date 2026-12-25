@@ -29,11 +29,14 @@ public sealed class DatabaseAndCheckoutTests : IDisposable
     }
 
     [Fact]
-    public async Task CoreModeCheckout_LogsManualInvoiceWithoutAdvancingBirCounters()
+    public async Task CoreMode_CashierQueuesUnpaid_AdminTendersChangesBillsAndCompletes_WithoutDoubleCounting()
     {
         await DatabaseInitializer.InitializeAsync(_connStr, "StrongAdminPass123!");
-        var admin = await new AuthService(_connStr).AuthenticateAsync("admin", "StrongAdminPass123!");
+        var auth = new AuthService(_connStr);
+        var admin = await auth.AuthenticateAsync("admin", "StrongAdminPass123!");
         Assert.NotNull(admin);
+        var cashier = await auth.CreateUserAsync("cashier1", "CashierPass123!", UserRole.Cashier, admin!.Id);
+
         Assert.True(PasswordHasher.Verify("StrongAdminPass123!", PasswordHasher.Hash("StrongAdminPass123!")));
         Assert.False(PasswordHasher.Verify("WrongPassword!", PasswordHasher.Hash("StrongAdminPass123!")));
 
@@ -41,23 +44,56 @@ public sealed class DatabaseAndCheckoutTests : IDisposable
         var inventory = new InventoryService(_connStr);
         var medId = await catalog.CreateMedicineAsync(new MedicineUpsertRequest(
             "BAR-001", "Paracetamol", "Biogesic", "500mg", "Tablet", "Tablet", "Box",
-            100, 10m, false, false, 10), admin!.Id);
+            100, 10m, false, false, 10), admin.Id);
         await inventory.ReceiveGoodsAsync(medId, "LOT-1", DateOnly.FromDateTime(DateTime.UtcNow).AddMonths(12),
             1, 100, 4m, "A1", "GRN-1", admin.Id);
 
         var checkout = new CheckoutService(_connStr);
-        var order = await checkout.CreateOrderAsync(new CheckoutRequest(
+        // Cashier sends order to queue unpaid
+        var queued = await checkout.CreateOrderAsync(new CheckoutRequest(
             Items: [new CheckoutItemRequest(medId, 5)],
-            ManualInvoiceNumber: "BOOKLET-00123",
-            PaymentMethod: PaymentMethod.Cash,
-            AmountTendered: 100m), admin.Id);
+            PayImmediately: false), cashier.Id);
 
-        Assert.StartsWith("ORD-", order.InvoiceNumber);
-        Assert.Equal("BOOKLET-00123", order.ManualInvoiceNumber);
-        Assert.Null(order.BirInvoiceSequence);
-        Assert.Equal(50m, order.TotalAmount);
-        Assert.Equal(50m, order.ChangeGiven);
+        Assert.StartsWith("ORD-", queued.InvoiceNumber);
+        Assert.Equal(PaymentStatus.Unpaid, queued.PaymentStatus);
+        Assert.Equal(OrderStatus.Pending, queued.OrderStatus);
+        Assert.Null(queued.BirInvoiceSequence);
+        Assert.Equal(50m, queued.TotalAmount);
+        Assert.Equal(0m, queued.AmountTendered);
         Assert.Equal(95, await inventory.GetAvailableStockAsync(medId));
+
+        // Unpaid order cannot be marked Completed directly
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            checkout.UpdateQueueStatusAsync(queued.Id, OrderStatus.Completed, admin.Id));
+
+        var reporting = new BirReportingService(_connStr);
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var beforePay = await reporting.GetDailySalesSummaryAsync(today);
+        Assert.Equal(0, beforePay.CompletedCount);
+        Assert.Equal(0m, beforePay.NetSales);
+
+        // Admin accepts payment (PHP 100 bill for PHP 50 total)
+        var paid = await checkout.TenderOrderAsync(queued.Id, new TenderOrderRequest(
+            PaymentMethod.Cash, 100m, ManualInvoiceNumber: "BOOKLET-00123", CompleteImmediately: false), admin.Id);
+        Assert.Equal(PaymentStatus.Paid, paid.PaymentStatus);
+        Assert.Equal(OrderStatus.ReadyForPickup, paid.OrderStatus);
+        Assert.Equal(100m, paid.AmountTendered);
+        Assert.Equal(50m, paid.ChangeGiven);
+        Assert.Equal("BOOKLET-00123", paid.ManualInvoiceNumber);
+
+        // Admin changes bills (client hands PHP 500 instead of PHP 100) and completes
+        var changed = await checkout.TenderOrderAsync(queued.Id, new TenderOrderRequest(
+            PaymentMethod.Cash, 500m, CompleteImmediately: true), admin.Id);
+        Assert.Equal(PaymentStatus.Paid, changed.PaymentStatus);
+        Assert.Equal(OrderStatus.Completed, changed.OrderStatus);
+        Assert.Equal(500m, changed.AmountTendered);
+        Assert.Equal(450m, changed.ChangeGiven);
+
+        // Verify NO double counting in Daily Sales Summary (append-only Payments has 2 rows!)
+        var afterPay = await reporting.GetDailySalesSummaryAsync(today);
+        Assert.Equal(1, afterPay.CompletedCount);
+        Assert.Equal(50m, afterPay.NetSales);
+        Assert.Equal(50m, afterPay.CashTotal);
 
         var settings = await new SettingsService(_connStr).GetSettingsAsync();
         Assert.False(settings.BirPosModeEnabled);
@@ -66,7 +102,7 @@ public sealed class DatabaseAndCheckoutTests : IDisposable
     }
 
     [Fact]
-    public async Task BirMode_IncrementsSequenceGrandTotalSupportsVoidReprintReadingAndBackup()
+    public async Task BirMode_AssignsSiOnlyOnTender_SupportsVoidReprintReadingAndBackup()
     {
         await DatabaseInitializer.InitializeAsync(_connStr, "StrongAdminPass123!");
         var auth = new AuthService(_connStr);
@@ -91,10 +127,19 @@ public sealed class DatabaseAndCheckoutTests : IDisposable
             1, 50, 5m, "B1", "GRN-2", admin.Id);
 
         var checkout = new CheckoutService(_connStr);
-        var order1 = await checkout.CreateOrderAsync(new CheckoutRequest(
-            [new CheckoutItemRequest(medId, 10)], PaymentMethod: PaymentMethod.Cash, AmountTendered: 200m), admin.Id);
+        // Queued unpaid order does NOT consume BIR SI sequence yet
+        var queued = await checkout.CreateOrderAsync(new CheckoutRequest(
+            [new CheckoutItemRequest(medId, 10)], PayImmediately: false), admin.Id);
+        Assert.StartsWith("ORD-", queued.InvoiceNumber);
+        Assert.Null(queued.BirInvoiceSequence);
+        Assert.Equal(0, (await settingsSvc.GetSettingsAsync()).BirLastInvoiceSequence);
+
+        // Once Admin tenders payment, BIR assigns SI-00000001 and updates Grand Total
+        var order1 = await checkout.TenderOrderAsync(queued.Id,
+            new TenderOrderRequest(PaymentMethod.Cash, 200m, CompleteImmediately: false), admin.Id);
         Assert.Equal("SI-00000001", order1.InvoiceNumber);
         Assert.Equal(1, order1.BirInvoiceSequence);
+        Assert.Equal(88m, order1.ChangeGiven);
 
         // Settings save must NEVER reset BIR sequence/grand total
         var refreshedSettings = await settingsSvc.GetSettingsAsync();
@@ -117,12 +162,14 @@ public sealed class DatabaseAndCheckoutTests : IDisposable
         Assert.Equal(OrderStatus.Voided, voided.OrderStatus);
         Assert.Equal(50, await inventory.GetAvailableStockAsync(medId));
 
-        // Immutability triggers reject DELETE on Orders & AuditLog
+        // Immutability triggers reject DELETE on Orders & Payments
         await using (var conn = new SqliteConnection(_connStr))
         {
             await conn.OpenAsync();
             await using var cmd = conn.CreateCommand();
             cmd.CommandText = "DELETE FROM Orders;";
+            await Assert.ThrowsAsync<SqliteException>(() => cmd.ExecuteNonQueryAsync());
+            cmd.CommandText = "DELETE FROM Payments;";
             await Assert.ThrowsAsync<SqliteException>(() => cmd.ExecuteNonQueryAsync());
         }
 

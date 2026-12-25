@@ -220,3 +220,75 @@ pre.mono {
 }
 .toast.err { background: var(--red); }
 .toast.ok { background: var(--green); }
+
+/* Unified Admin Desk split view */
+.desk-grid {
+  display: grid;
+  grid-template-columns: 1.05fr 1.25fr;
+  gap: 16px;
+  align-items: start;
+}
+@media (max-width: 1024px) {
+  .desk-grid { grid-template-columns: 1fr; }
+}
+.queue-row { cursor: pointer; transition: background 0.12s; }
+.queue-row:hover { background: #f0fdfa; }
+.queue-row.selected { background: #ccfbf1; outline: 2px solid var(--teal); outline-offset: -2px; }
+.filter-pills { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
+.filter-pill {
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+  color: var(--muted);
+  padding: 5px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.filter-pill.active { background: var(--teal); color: #fff; border-color: var(--teal); }
+.quick-bills { display: flex; gap: 6px; flex-wrap: wrap; margin: 8px 0 10px; }
+.bill-btn {
+  padding: 6px 10px;
+  font-size: 12px;
+  font-weight: 700;
+  background: #f1f5f9;
+  color: var(--text);
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.bill-btn:hover { background: #e2e8f0; border-color: var(--teal); }
+.change-display {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--green-soft);
+  border: 1px solid #86efac;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 16px;
+  font-weight: 800;
+  color: var(--green);
+  margin: 8px 0;
+}
+.change-display.short { background: var(--red-soft); border-color: #fca5a5; color: var(--red); }
+.desk-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+.desk-empty {
+  text-align: center;
+  color: var(--muted);
+  padding: 48px 16px;
+}
+.desk-q-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--teal-dark);
+  color: #fff;
+  font-size: 20px;
+  font-weight: 800;
+  padding: 6px 14px;
+  border-radius: 10px;
+}
+.badge-unpaid { background: var(--amber-soft); color: var(--amber); }
+.badge-paid { background: var(--green-soft); color: var(--green); }
+

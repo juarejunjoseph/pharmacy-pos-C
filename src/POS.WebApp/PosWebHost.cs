@@ -349,8 +349,24 @@ public sealed class PosWebHost(PosServerOptions options) : IAsyncDisposable
         {
             var err = RequireAuth(ctx, out var user);
             if (err is not null) return err;
+            // Cashiers ALWAYS send orders to the Admin queue unpaid.
+            if (user.Role == UserRole.Cashier)
+            {
+                req = req with { PayImmediately = false };
+            }
             var order = await checkoutService.CreateOrderAsync(req, user.Id, ct).ConfigureAwait(false);
-            Log($"Order {order.InvoiceNumber} (Q#{order.QueueNumber}, Total=PHP {order.TotalAmount:N2}) created by {user.Username}.");
+            Log(order.PaymentStatus == PaymentStatus.Paid
+                ? $"Order {order.InvoiceNumber} (Q#{order.QueueNumber}, Total=PHP {order.TotalAmount:N2}) created & paid by {user.Username}."
+                : $"Order {order.InvoiceNumber} (Q#{order.QueueNumber}, Total=PHP {order.TotalAmount:N2}) sent to Admin queue by {user.Username}.");
+            return Results.Ok(order);
+        });
+
+        app.MapPost("/api/orders/{id:long}/tender", async (HttpContext ctx, long id, TenderOrderRequest req, CancellationToken ct) =>
+        {
+            var err = RequireAuth(ctx, out var user, UserRole.Admin);
+            if (err is not null) return err;
+            var order = await checkoutService.TenderOrderAsync(id, req, user.Id, ct).ConfigureAwait(false);
+            Log($"Tendered {order.InvoiceNumber} (Q#{order.QueueNumber}): {order.PaymentMethod} PHP {order.AmountTendered:N2}, Change PHP {order.ChangeGiven:N2}, Status={order.OrderStatus} by {user.Username}.");
             return Results.Ok(order);
         });
 
@@ -373,7 +389,7 @@ public sealed class PosWebHost(PosServerOptions options) : IAsyncDisposable
 
         app.MapPost("/api/orders/{id:long}/void", async (HttpContext ctx, long id, VoidOrderRequest req, CancellationToken ct) =>
         {
-            var err = RequireAuth(ctx, out var user, UserRole.Admin, UserRole.Pharmacist);
+            var err = RequireAuth(ctx, out var user, UserRole.Admin);
             if (err is not null) return err;
             var order = await checkoutService.VoidOrderAsync(id, req.Reason, user.Id, ct).ConfigureAwait(false);
             Log($"Order {order.InvoiceNumber} VOIDED by {user.Username}: {req.Reason}");
@@ -382,7 +398,7 @@ public sealed class PosWebHost(PosServerOptions options) : IAsyncDisposable
 
         app.MapPost("/api/orders/{id:long}/queue-status", async (HttpContext ctx, long id, QueueStatusRequest req, CancellationToken ct) =>
         {
-            var err = RequireAuth(ctx, out var user);
+            var err = RequireAuth(ctx, out var user, UserRole.Admin, UserRole.Pharmacist);
             if (err is not null) return err;
             var order = await checkoutService.UpdateQueueStatusAsync(id, req.Status, user.Id, ct).ConfigureAwait(false);
             return Results.Ok(order);
@@ -436,7 +452,7 @@ public sealed class PosWebHost(PosServerOptions options) : IAsyncDisposable
 
         app.MapPost("/api/queue/{orderId:long}/announce", async (HttpContext ctx, long orderId, CancellationToken ct) =>
         {
-            var err = RequireAuth(ctx, out var user);
+            var err = RequireAuth(ctx, out var user, UserRole.Admin, UserRole.Pharmacist);
             if (err is not null) return err;
             var order = await checkoutService.UpdateQueueStatusAsync(orderId, OrderStatus.ReadyForPickup, user.Id, ct).ConfigureAwait(false);
             _announcer.AnnounceQueueNumber(order.QueueNumber);
@@ -447,7 +463,7 @@ public sealed class PosWebHost(PosServerOptions options) : IAsyncDisposable
         // -------- Reports & Hidden BIR Compliance --------
         app.MapGet("/api/reports/daily", async (HttpContext ctx, string? date, CancellationToken ct) =>
         {
-            var err = RequireAuth(ctx, out _);
+            var err = RequireAuth(ctx, out _, UserRole.Admin, UserRole.Pharmacist);
             if (err is not null) return err;
             var target = DateOnly.TryParseExact(date, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var d)
                 ? d : DateOnly.FromDateTime(DateTime.UtcNow);

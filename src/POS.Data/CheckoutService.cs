@@ -56,16 +56,22 @@ public sealed class CheckoutService(string connectionString)
         var taxInputs = resolvedItems.Select(r => new TaxLineInput(r.MedicineId, r.UnitPrice, r.QuantityInBaseUnits, r.IsVatExempt)).ToList();
         var tax = PosTaxCalculator.Calculate(taxInputs, settings.VatRegistered, settings.VatRate, request.DiscountType, request.PromoDiscountAmount);
 
-        var amountTendered = request.PaymentMethod == PaymentMethod.Cash
-            ? PosTaxCalculator.RoundMoney(request.AmountTendered)
-            : tax.NetTotal;
-        if (request.PaymentMethod == PaymentMethod.Cash && amountTendered < tax.NetTotal)
+        var amountTendered = 0m;
+        var changeGiven = 0m;
+        var paymentStatus = request.PayImmediately ? PaymentStatus.Paid : PaymentStatus.Unpaid;
+        if (request.PayImmediately)
         {
-            throw new InvalidOperationException(
-                $"Insufficient payment tendered ({amountTendered:F2}) for total amount ({tax.NetTotal:F2}).");
-        }
+            amountTendered = request.PaymentMethod == PaymentMethod.Cash
+                ? PosTaxCalculator.RoundMoney(request.AmountTendered)
+                : tax.NetTotal;
+            if (request.PaymentMethod == PaymentMethod.Cash && amountTendered < tax.NetTotal)
+            {
+                throw new InvalidOperationException(
+                    $"Insufficient payment tendered ({amountTendered:F2}) for total amount ({tax.NetTotal:F2}).");
+            }
 
-        var changeGiven = PosTaxCalculator.RoundMoney(Math.Max(0m, amountTendered - tax.NetTotal));
+            changeGiven = PosTaxCalculator.RoundMoney(Math.Max(0m, amountTendered - tax.NetTotal));
+        }
 
         // Daily queue number
         int queueNumber;
@@ -83,7 +89,7 @@ public sealed class CheckoutService(string connectionString)
 
         string invoiceNumber;
         long? birSequence = null;
-        if (settings.BirPosModeEnabled)
+        if (request.PayImmediately && settings.BirPosModeEnabled)
         {
             var nextSeq = checked(settings.BirLastInvoiceSequence + 1);
             birSequence = nextSeq;
@@ -110,14 +116,14 @@ public sealed class CheckoutService(string connectionString)
                      PatientName, DoctorName, DoctorLicense,
                      DiscountType, DiscountIdNumber, DiscountHolderName,
                      SubtotalAmount, DiscountAmount, VatableSales, VatExemptSales, ZeroRatedSales, VatAmount, TotalAmount,
-                     OrderStatus, CashierUserId, BuyerName, BuyerAddress, BuyerTin,
+                     PaymentStatus, OrderStatus, CashierUserId, BuyerName, BuyerAddress, BuyerTin,
                      ReprintCount, VoidReason, CreatedAt)
                 VALUES
                     ($inv, $manualInv, $birSeq, $queue,
                      $patient, $doctor, $license,
                      $discType, $discId, $discName,
                      $sub, $disc, $vatable, $vatExempt, $zeroRated, $vat, $total,
-                     'Pending', $cashier, $buyerName, $buyerAddr, $buyerTin,
+                     $payStatus, 'Pending', $cashier, $buyerName, $buyerAddr, $buyerTin,
                      0, '', $createdAt);
                 SELECT last_insert_rowid();
                 """;
@@ -138,6 +144,7 @@ public sealed class CheckoutService(string connectionString)
             insertOrder.Parameters.AddWithValue("$zeroRated", tax.ZeroRatedSales);
             insertOrder.Parameters.AddWithValue("$vat", tax.VatAmount);
             insertOrder.Parameters.AddWithValue("$total", tax.NetTotal);
+            insertOrder.Parameters.AddWithValue("$payStatus", paymentStatus.ToString());
             insertOrder.Parameters.AddWithValue("$cashier", cashierUserId);
             insertOrder.Parameters.AddWithValue("$buyerName", request.BuyerName.Trim());
             insertOrder.Parameters.AddWithValue("$buyerAddr", request.BuyerAddress.Trim());
@@ -150,7 +157,8 @@ public sealed class CheckoutService(string connectionString)
 
         // Allocate FEFO batches, deduct stock, insert OrderItems and StockMovements
         var journalLines = new StringBuilder();
-        journalLines.AppendLine(CultureInfo.InvariantCulture, $"SALE {invoiceNumber} | Q#{queueNumber} | {now}");
+        var journalHeader = request.PayImmediately ? "SALE" : "QUEUE_ORDER";
+        journalLines.AppendLine(CultureInfo.InvariantCulture, $"{journalHeader} {invoiceNumber} | Q#{queueNumber} | {now}");
         if (!string.IsNullOrWhiteSpace(request.ManualInvoiceNumber))
         {
             journalLines.AppendLine(CultureInfo.InvariantCulture, $"MANUAL INVOICE #: {request.ManualInvoiceNumber.Trim()}");
@@ -237,8 +245,9 @@ public sealed class CheckoutService(string connectionString)
             }
         }
 
-        await using (var paymentCmd = connection.CreateCommand())
+        if (request.PayImmediately)
         {
+            await using var paymentCmd = connection.CreateCommand();
             paymentCmd.Transaction = transaction;
             paymentCmd.CommandText = """
                 INSERT INTO Payments (OrderId, PaymentMethod, AmountTendered, ChangeGiven, PaidAt)
@@ -254,20 +263,145 @@ public sealed class CheckoutService(string connectionString)
 
         journalLines.AppendLine(CultureInfo.InvariantCulture,
             $"SUB={tax.GrossSubtotal:F2} DISC({request.DiscountType})={tax.DiscountAmount:F2} NET={tax.NetTotal:F2} VATABLE={tax.VatableSales:F2} VATEX={tax.VatExemptSales:F2} VAT={tax.VatAmount:F2}");
-        journalLines.AppendLine(CultureInfo.InvariantCulture,
-            $"PAY={request.PaymentMethod} TENDERED={amountTendered:F2} CHANGE={changeGiven:F2}");
+        if (request.PayImmediately)
+        {
+            journalLines.AppendLine(CultureInfo.InvariantCulture,
+                $"PAY={request.PaymentMethod} TENDERED={amountTendered:F2} CHANGE={changeGiven:F2}");
+        }
+        else
+        {
+            journalLines.AppendLine("PAY=UNPAID (SENT TO ADMIN QUEUE)");
+        }
 
-        await InsertEJournalAsync(connection, transaction, businessDate, "SALE", invoiceNumber,
+        await InsertEJournalAsync(connection, transaction, businessDate,
+            request.PayImmediately ? "SALE" : "QUEUE_ORDER", invoiceNumber,
             journalLines.ToString(), cashierUserId, now, cancellationToken).ConfigureAwait(false);
 
-        await AuthService.WriteAuditAsync(connection, transaction, cashierUserId, "ORDER_CREATE",
-            $"Created {invoiceNumber} (Q#{queueNumber}, Total={tax.NetTotal:F2}, Discount={request.DiscountType}).",
+        await AuthService.WriteAuditAsync(connection, transaction, cashierUserId,
+            request.PayImmediately ? "ORDER_CREATE" : "ORDER_QUEUE",
+            request.PayImmediately
+                ? $"Created & paid {invoiceNumber} (Q#{queueNumber}, Total={tax.NetTotal:F2}, Discount={request.DiscountType})."
+                : $"Sent order {invoiceNumber} to Admin queue (Q#{queueNumber}, Total={tax.NetTotal:F2}, Discount={request.DiscountType}, Unpaid).",
             now, cancellationToken).ConfigureAwait(false);
 
         var detail = await LoadOrderDetailAsync(connection, transaction, orderId, cancellationToken).ConfigureAwait(false)
             ?? throw new InvalidOperationException("Failed to reload created order.");
         await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
         return detail;
+    }
+
+    public async Task<OrderDetail> TenderOrderAsync(
+        long orderId,
+        TenderOrderRequest request,
+        long adminUserId,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var nowOffset = DateTimeOffset.UtcNow;
+        var now = nowOffset.ToString("O");
+        var businessDate = nowOffset.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+
+        await using var connection =
+            await SqliteConnectionFactory.OpenAsync(_connectionString, cancellationToken).ConfigureAwait(false);
+        await using var transaction =
+            (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+
+        var settings = await SettingsService.LoadAsync(connection, transaction, cancellationToken).ConfigureAwait(false);
+        var order = await LoadOrderDetailAsync(connection, transaction, orderId, cancellationToken).ConfigureAwait(false)
+            ?? throw new KeyNotFoundException($"Order {orderId} was not found.");
+
+        if (order.OrderStatus == OrderStatus.Voided)
+        {
+            throw new InvalidOperationException($"Cannot tender payment for voided order {order.InvoiceNumber}.");
+        }
+
+        var amountTendered = request.PaymentMethod == PaymentMethod.Cash
+            ? PosTaxCalculator.RoundMoney(request.AmountTendered)
+            : order.TotalAmount;
+        if (request.PaymentMethod == PaymentMethod.Cash && amountTendered < order.TotalAmount)
+        {
+            throw new InvalidOperationException(
+                $"Insufficient payment tendered ({amountTendered:F2}) for total amount ({order.TotalAmount:F2}).");
+        }
+
+        var changeGiven = PosTaxCalculator.RoundMoney(Math.Max(0m, amountTendered - order.TotalAmount));
+        var isChangeOfBills = order.PaymentStatus == PaymentStatus.Paid;
+
+        // Append-only immutable payment row (preserves BIR TR_Payments_NoUpdate/NoDelete triggers)
+        await using (var paymentCmd = connection.CreateCommand())
+        {
+            paymentCmd.Transaction = transaction;
+            paymentCmd.CommandText = """
+                INSERT INTO Payments (OrderId, PaymentMethod, AmountTendered, ChangeGiven, PaidAt)
+                VALUES ($orderId, $method, $tendered, $change, $paidAt);
+                """;
+            paymentCmd.Parameters.AddWithValue("$orderId", orderId);
+            paymentCmd.Parameters.AddWithValue("$method", request.PaymentMethod.ToString());
+            paymentCmd.Parameters.AddWithValue("$tendered", amountTendered);
+            paymentCmd.Parameters.AddWithValue("$change", changeGiven);
+            paymentCmd.Parameters.AddWithValue("$paidAt", now);
+            await paymentCmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        var newInvoiceNumber = order.InvoiceNumber;
+        var newBirSeq = order.BirInvoiceSequence;
+        if (!isChangeOfBills && settings.BirPosModeEnabled && order.BirInvoiceSequence is null)
+        {
+            var nextSeq = checked(settings.BirLastInvoiceSequence + 1);
+            newBirSeq = nextSeq;
+            newInvoiceNumber = $"SI-{nextSeq:D8}";
+            var newGrandTotal = PosTaxCalculator.RoundMoney(settings.BirAccumulatingGrandTotal + order.TotalAmount);
+            await SettingsService.SetValueAsync(connection, transaction, "BirLastInvoiceSequence",
+                nextSeq.ToString(CultureInfo.InvariantCulture), now, cancellationToken).ConfigureAwait(false);
+            await SettingsService.SetValueAsync(connection, transaction, "BirAccumulatingGrandTotal",
+                newGrandTotal.ToString("0.00", CultureInfo.InvariantCulture), now, cancellationToken).ConfigureAwait(false);
+        }
+
+        var manualInvoice = string.IsNullOrWhiteSpace(request.ManualInvoiceNumber)
+            ? order.ManualInvoiceNumber
+            : request.ManualInvoiceNumber.Trim();
+
+        var newStatus = request.CompleteImmediately
+            ? OrderStatus.Completed
+            : order.OrderStatus == OrderStatus.Completed
+                ? OrderStatus.Completed
+                : OrderStatus.ReadyForPickup;
+
+        await using (var updateOrder = connection.CreateCommand())
+        {
+            updateOrder.Transaction = transaction;
+            updateOrder.CommandText = """
+                UPDATE Orders
+                SET InvoiceNumber = $inv,
+                    BirInvoiceSequence = $birSeq,
+                    ManualInvoiceNumber = $manualInv,
+                    PaymentStatus = 'Paid',
+                    OrderStatus = $status
+                WHERE Id = $id;
+                """;
+            updateOrder.Parameters.AddWithValue("$inv", newInvoiceNumber);
+            updateOrder.Parameters.AddWithValue("$birSeq", newBirSeq.HasValue ? newBirSeq.Value : DBNull.Value);
+            updateOrder.Parameters.AddWithValue("$manualInv", manualInvoice);
+            updateOrder.Parameters.AddWithValue("$status", newStatus.ToString());
+            updateOrder.Parameters.AddWithValue("$id", orderId);
+            await updateOrder.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        var journalType = isChangeOfBills ? "CHANGE_BILLS" : "SALE_TENDER";
+        var auditAction = isChangeOfBills ? "ORDER_CHANGE_BILLS" : "ORDER_TENDER";
+        var detailMsg = isChangeOfBills
+            ? $"Change of bills for {newInvoiceNumber} (Q#{order.QueueNumber}): {order.PaymentMethod} {order.AmountTendered:F2} (chg {order.ChangeGiven:F2}) -> {request.PaymentMethod} {amountTendered:F2} (chg {changeGiven:F2}). Status={newStatus}."
+            : $"Accepted payment for {newInvoiceNumber} (Q#{order.QueueNumber}): {request.PaymentMethod} {amountTendered:F2}, Total={order.TotalAmount:F2}, Change={changeGiven:F2}, ManualSI='{manualInvoice}', Status={newStatus}.";
+
+        await InsertEJournalAsync(connection, transaction, businessDate, journalType, newInvoiceNumber,
+            detailMsg, adminUserId, now, cancellationToken).ConfigureAwait(false);
+        await AuthService.WriteAuditAsync(connection, transaction, adminUserId, auditAction,
+            detailMsg, now, cancellationToken).ConfigureAwait(false);
+
+        var updated = await LoadOrderDetailAsync(connection, transaction, orderId, cancellationToken).ConfigureAwait(false)
+            ?? throw new InvalidOperationException("Failed to reload tendered order.");
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        return updated;
     }
 
     public async Task<OrderDetail> VoidOrderAsync(
@@ -413,6 +547,11 @@ public sealed class CheckoutService(string connectionString)
             throw new InvalidOperationException("Cannot change queue status of a voided order.");
         }
 
+        if (newStatus == OrderStatus.Completed && current.PaymentStatus != PaymentStatus.Paid)
+        {
+            throw new InvalidOperationException("Order must be accepted and paid before marking Completed.");
+        }
+
         await using (var update = connection.CreateCommand())
         {
             update.Transaction = transaction;
@@ -492,7 +631,7 @@ public sealed class CheckoutService(string connectionString)
         command.CommandText = """
             SELECT o.Id, o.InvoiceNumber, o.ManualInvoiceNumber, o.BirInvoiceSequence, o.QueueNumber,
                    o.PatientName, o.DiscountType, o.SubtotalAmount, o.DiscountAmount, o.TotalAmount,
-                   o.OrderStatus, o.CashierUserId, u.Username, o.ReprintCount, o.CreatedAt
+                   o.PaymentStatus, o.OrderStatus, o.CashierUserId, u.Username, o.ReprintCount, o.CreatedAt
             FROM Orders o
             JOIN Users u ON u.Id = o.CashierUserId
             WHERE ($datePrefix IS NULL OR substr(o.CreatedAt, 1, 10) = $datePrefix)
@@ -518,11 +657,12 @@ public sealed class CheckoutService(string connectionString)
                 SubtotalAmount: reader.GetDecimal(7),
                 DiscountAmount: reader.GetDecimal(8),
                 TotalAmount: reader.GetDecimal(9),
-                OrderStatus: Enum.Parse<OrderStatus>(reader.GetString(10), true),
-                CashierUserId: reader.GetInt64(11),
-                CashierUsername: reader.GetString(12),
-                ReprintCount: reader.GetInt32(13),
-                CreatedAt: reader.GetString(14)));
+                PaymentStatus: Enum.TryParse<PaymentStatus>(reader.GetString(10), true, out var ps) ? ps : PaymentStatus.Unpaid,
+                OrderStatus: Enum.Parse<OrderStatus>(reader.GetString(11), true),
+                CashierUserId: reader.GetInt64(12),
+                CashierUsername: reader.GetString(13),
+                ReprintCount: reader.GetInt32(14),
+                CreatedAt: reader.GetString(15)));
         }
 
         return results;
@@ -646,14 +786,16 @@ public sealed class CheckoutService(string connectionString)
                        o.PatientName, o.DoctorName, o.DoctorLicense,
                        o.DiscountType, o.DiscountIdNumber, o.DiscountHolderName,
                        o.SubtotalAmount, o.DiscountAmount, o.VatableSales, o.VatExemptSales, o.ZeroRatedSales, o.VatAmount, o.TotalAmount,
-                       o.OrderStatus, o.CashierUserId, u.Username,
+                       o.PaymentStatus, o.OrderStatus, o.CashierUserId, u.Username,
                        o.BuyerName, o.BuyerAddress, o.BuyerTin,
                        o.ReprintCount, o.VoidReason, o.VoidedAt,
-                       COALESCE(p.PaymentMethod, 'Cash'), COALESCE(p.AmountTendered, o.TotalAmount), COALESCE(p.ChangeGiven, 0),
+                       COALESCE(p.PaymentMethod, 'Cash'), COALESCE(p.AmountTendered, 0), COALESCE(p.ChangeGiven, 0),
                        o.CreatedAt
                 FROM Orders o
                 JOIN Users u ON u.Id = o.CashierUserId
-                LEFT JOIN Payments p ON p.OrderId = o.Id
+                LEFT JOIN Payments p ON p.Id = (
+                    SELECT MAX(p2.Id) FROM Payments p2 WHERE p2.OrderId = o.Id
+                )
                 WHERE o.Id = $id
                 LIMIT 1;
                 """;
@@ -664,6 +806,7 @@ public sealed class CheckoutService(string connectionString)
                 return null;
             }
 
+            var paymentStatus = Enum.TryParse<PaymentStatus>(reader.GetString(18), true, out var ps) ? ps : PaymentStatus.Unpaid;
             header = new OrderDetail(
                 Id: reader.GetInt64(0),
                 InvoiceNumber: reader.GetString(1),
@@ -683,19 +826,20 @@ public sealed class CheckoutService(string connectionString)
                 ZeroRatedSales: reader.GetDecimal(15),
                 VatAmount: reader.GetDecimal(16),
                 TotalAmount: reader.GetDecimal(17),
-                OrderStatus: Enum.Parse<OrderStatus>(reader.GetString(18), true),
-                CashierUserId: reader.GetInt64(19),
-                CashierUsername: reader.GetString(20),
-                BuyerName: reader.GetString(21),
-                BuyerAddress: reader.GetString(22),
-                BuyerTin: reader.GetString(23),
-                ReprintCount: reader.GetInt32(24),
-                VoidReason: reader.GetString(25),
-                VoidedAt: reader.IsDBNull(26) ? null : reader.GetString(26),
-                PaymentMethod: Enum.TryParse<PaymentMethod>(reader.GetString(27), true, out var pm) ? pm : PaymentMethod.Cash,
-                AmountTendered: reader.GetDecimal(28),
-                ChangeGiven: reader.GetDecimal(29),
-                CreatedAt: reader.GetString(30),
+                PaymentStatus: paymentStatus,
+                OrderStatus: Enum.Parse<OrderStatus>(reader.GetString(19), true),
+                CashierUserId: reader.GetInt64(20),
+                CashierUsername: reader.GetString(21),
+                BuyerName: reader.GetString(22),
+                BuyerAddress: reader.GetString(23),
+                BuyerTin: reader.GetString(24),
+                ReprintCount: reader.GetInt32(25),
+                VoidReason: reader.GetString(26),
+                VoidedAt: reader.IsDBNull(27) ? null : reader.GetString(27),
+                PaymentMethod: Enum.TryParse<PaymentMethod>(reader.GetString(28), true, out var pm) ? pm : PaymentMethod.Cash,
+                AmountTendered: paymentStatus == PaymentStatus.Paid ? reader.GetDecimal(29) : 0m,
+                ChangeGiven: paymentStatus == PaymentStatus.Paid ? reader.GetDecimal(30) : 0m,
+                CreatedAt: reader.GetString(31),
                 Items: []);
         }
 

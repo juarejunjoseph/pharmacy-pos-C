@@ -100,6 +100,7 @@ public static class DatabaseInitializer
                     ZeroRatedSales NUMERIC NOT NULL DEFAULT 0 CHECK (ZeroRatedSales >= 0),
                     VatAmount NUMERIC NOT NULL DEFAULT 0 CHECK (VatAmount >= 0),
                     TotalAmount NUMERIC NOT NULL CHECK (TotalAmount >= 0),
+                    PaymentStatus TEXT NOT NULL DEFAULT 'Unpaid' CHECK (PaymentStatus IN ('Unpaid', 'Paid')),
                     OrderStatus TEXT NOT NULL CHECK (OrderStatus IN ('Pending', 'ReadyForPickup', 'Completed', 'Voided')),
                     CashierUserId INTEGER NOT NULL REFERENCES Users(Id),
                     BuyerName TEXT NOT NULL DEFAULT '',
@@ -220,6 +221,20 @@ public static class DatabaseInitializer
             "INTEGER REFERENCES Users(Id)", cancellationToken).ConfigureAwait(false);
         await EnsureColumnExistsAsync(connection, transaction, "Orders", "VoidedAt",
             "TEXT", cancellationToken).ConfigureAwait(false);
+        await EnsureColumnExistsAsync(connection, transaction, "Orders", "PaymentStatus",
+            "TEXT NOT NULL DEFAULT 'Unpaid' CHECK (PaymentStatus IN ('Unpaid', 'Paid'))", cancellationToken).ConfigureAwait(false);
+
+        await using (var backfillPaid = connection.CreateCommand())
+        {
+            backfillPaid.Transaction = transaction;
+            backfillPaid.CommandText = """
+                UPDATE Orders
+                SET PaymentStatus = 'Paid'
+                WHERE PaymentStatus = 'Unpaid'
+                  AND EXISTS (SELECT 1 FROM Payments p WHERE p.OrderId = Orders.Id);
+                """;
+            await backfillPaid.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        }
 
         await using (var indexAndTriggers = connection.CreateCommand())
         {

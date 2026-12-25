@@ -29,7 +29,7 @@
   <div id="login-screen" class="auth-screen hidden">
     <div class="auth-card">
       <h1 id="login-store-name">PharmacyPOS</h1>
-      <p>Sign in to access POS checkout, FEFO batch inventory, queue management, and reports.</p>
+      <p>Sign in to access PharmacyPOS. Cashiers see only order entry; Admins manage queue, payment tendering, change of bills, inventory, and reports.</p>
       <div id="login-error" class="alert alert-err hidden"></div>
       <div class="field">
         <label for="login-user">Username</label>
@@ -51,26 +51,169 @@
         <span id="mode-badge" class="badge badge-core">CORE MODE (Manual BIR Booklet)</span>
       </div>
       <div style="display:flex;align-items:center;gap:10px;">
-        <a href="/queue" target="_blank" class="btn btn-secondary btn-sm">Queue TV Board</a>
+        <a id="header-queue-tv" href="/queue" target="_blank" class="btn btn-secondary btn-sm">Queue TV Board</a>
         <span id="header-user" style="font-size:12.5px;color:#cbd5e1;"></span>
         <button id="logout-btn" class="btn btn-danger btn-sm">Sign Out</button>
       </div>
     </header>
 
     <nav class="nav-tabs" id="nav-tabs">
-      <button class="nav-tab active" data-tab="pos">Cashier POS</button>
-      <button class="nav-tab" data-tab="inventory">Inventory &amp; Batches</button>
-      <button class="nav-tab" data-tab="queue">Queue</button>
-      <button class="nav-tab" data-tab="reports">Reports &amp; Audit</button>
+      <button class="nav-tab" data-tab="desk" id="tab-btn-desk">Admin Desk (Queue &amp; Tender)</button>
+      <button class="nav-tab" data-tab="pos" id="tab-btn-pos">Cashier POS</button>
+      <button class="nav-tab" data-tab="inventory" id="tab-btn-inventory">Inventory &amp; Batches</button>
+      <button class="nav-tab" data-tab="reports" id="tab-btn-reports">Reports &amp; Audit</button>
       <button class="nav-tab" data-tab="settings" id="tab-btn-settings">Settings &amp; Users</button>
     </nav>
 
     <main class="container">
-      <!-- TAB: CASHIER POS -->
-      <section id="tab-pos">
-        <div id="core-mode-banner" class="alert alert-warn">
-          <strong>Core Mode Active:</strong> Official thermal sales invoice printing is locked until BIR Accreditation &amp; PTU are approved. Use your handwritten BIR Sales Invoice booklet and optionally record the booklet SI# below.
+      <!-- TAB: UNIFIED ADMIN DESK (QUEUE, TENDER, CHANGE OF BILLS, VOID & COMPLETE) -->
+      <section id="tab-desk" class="hidden">
+        <div class="desk-grid">
+          <!-- Left pane: Live Queue -->
+          <div class="card">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+              <h2 style="margin:0;">Live Order Queue</h2>
+              <button id="desk-refresh-btn" class="btn btn-secondary btn-sm">Refresh</button>
+            </div>
+            <div class="filter-pills" id="desk-filters">
+              <button class="filter-pill active" data-filter="active">Active Queue</button>
+              <button class="filter-pill" data-filter="unpaid">Unpaid</button>
+              <button class="filter-pill" data-filter="ReadyForPickup">Ready for Pickup</button>
+              <button class="filter-pill" data-filter="Completed">Completed</button>
+              <button class="filter-pill" data-filter="Voided">Voided</button>
+              <button class="filter-pill" data-filter="all">All</button>
+            </div>
+            <div class="table-wrap" style="max-height:540px;">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Q#</th>
+                    <th>Ref / SI#</th>
+                    <th>Cashier</th>
+                    <th class="num">Total</th>
+                    <th>Pay</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
+                <tbody id="desk-queue-body"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- Right pane: Selected Order Detail + Tender + Change of Bills + Void + Complete -->
+          <div class="card" id="desk-detail-card">
+            <div id="desk-empty-state" class="desk-empty">
+              <h3 style="margin-bottom:6px;">No Order Selected</h3>
+              <p>Click any order from the queue on the left to inspect its items, accept payment, change bills, void, or complete the order.</p>
+            </div>
+
+            <div id="desk-detail-content" class="hidden">
+              <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;margin-bottom:12px;">
+                <div style="display:flex;align-items:center;gap:12px;">
+                  <span id="desk-q-num" class="desk-q-badge">#1</span>
+                  <div>
+                    <div style="font-weight:700;font-size:15px;" id="desk-inv-num">ORD-...</div>
+                    <div style="font-size:12px;color:#64748b;" id="desk-meta">Created by admin</div>
+                  </div>
+                </div>
+                <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                  <span id="desk-pay-badge" class="badge badge-unpaid">UNPAID</span>
+                  <span id="desk-status-badge" class="badge badge-info">Pending</span>
+                </div>
+              </div>
+
+              <div id="desk-patient-meta" style="font-size:12.5px;color:#334155;margin-bottom:10px;"></div>
+
+              <div class="table-wrap" style="max-height:200px;">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Medicine</th>
+                      <th>Batch / Exp</th>
+                      <th class="num">Qty</th>
+                      <th class="num">Price</th>
+                      <th class="num">Subtotal</th>
+                    </tr>
+                  </thead>
+                  <tbody id="desk-items-body"></tbody>
+                </table>
+              </div>
+
+              <div class="totals-box">
+                <div class="totals-row"><span>Gross Subtotal</span><span id="desk-gross">PHP 0.00</span></div>
+                <div class="totals-row"><span>Less Discount (<span id="desk-disc-label">None</span>)</span><span id="desk-disc">PHP 0.00</span></div>
+                <div class="totals-row"><span>VATable Sales</span><span id="desk-vatable">PHP 0.00</span></div>
+                <div class="totals-row"><span>VAT-Exempt Sales</span><span id="desk-vatex">PHP 0.00</span></div>
+                <div class="totals-row"><span>12% VAT</span><span id="desk-vat">PHP 0.00</span></div>
+                <div class="totals-row grand"><span>TOTAL DUE</span><span id="desk-total">PHP 0.00</span></div>
+              </div>
+
+              <div id="desk-voided-banner" class="alert alert-err hidden"></div>
+
+              <!-- Admin Payment / Tender / Change-of-Bills Panel -->
+              <div id="desk-tender-panel">
+                <div id="desk-paid-info" class="alert alert-ok hidden"></div>
+
+                <div class="row">
+                  <div>
+                    <label for="desk-pay-method">Payment Method</label>
+                    <select id="desk-pay-method">
+                      <option value="Cash">Cash</option>
+                      <option value="Card">Card</option>
+                      <option value="EWallet">E-Wallet (GCash / Maya)</option>
+                    </select>
+                  </div>
+                  <div id="desk-manual-si-wrap">
+                    <label for="desk-manual-si">Manual BIR Booklet SI# (Core Mode)</label>
+                    <input type="text" id="desk-manual-si" placeholder="e.g. 001234" />
+                  </div>
+                  <div>
+                    <label for="desk-tendered">Amount Tendered (PHP)</label>
+                    <input type="number" id="desk-tendered" step="0.01" min="0" value="0" />
+                  </div>
+                </div>
+
+                <div class="quick-bills" id="desk-quick-bills">
+                  <button type="button" class="bill-btn" data-bill="exact">Exact</button>
+                  <button type="button" class="bill-btn" data-bill="20">+₱20</button>
+                  <button type="button" class="bill-btn" data-bill="50">+₱50</button>
+                  <button type="button" class="bill-btn" data-bill="100">+₱100</button>
+                  <button type="button" class="bill-btn" data-bill="200">+₱200</button>
+                  <button type="button" class="bill-btn" data-bill="500">+₱500</button>
+                  <button type="button" class="bill-btn" data-bill="1000">+₱1,000</button>
+                  <button type="button" class="bill-btn" data-bill="clear">Clear</button>
+                </div>
+
+                <div id="desk-change-box" class="change-display">
+                  <span id="desk-change-label">Change Due</span>
+                  <span id="desk-change-val">PHP 0.00</span>
+                </div>
+
+                <div class="desk-actions" id="desk-admin-actions">
+                  <button id="desk-accept-btn" class="btn">Accept Payment</button>
+                  <button id="desk-accept-complete-btn" class="btn" style="background:#15803d;">Accept &amp; Complete</button>
+                  <button id="desk-call-btn" class="btn btn-secondary">Call Queue #</button>
+                  <button id="desk-complete-btn" class="btn btn-secondary">Mark Completed</button>
+                  <button id="desk-void-btn" class="btn btn-danger">Void Order</button>
+                </div>
+              </div>
+
+              <div class="desk-actions" style="border-top:1px solid var(--border);padding-top:10px;">
+                <button id="desk-print-si-btn" class="btn btn-sm hidden">Print BIR SI</button>
+                <button id="desk-print-q-btn" class="btn btn-secondary btn-sm">Print Q-Ticket</button>
+              </div>
+            </div>
+          </div>
         </div>
+      </section>
+
+      <!-- TAB: CASHIER POS (ORDER ENTRY -> SEND TO ADMIN QUEUE) -->
+      <section id="tab-pos" class="hidden">
+        <div id="core-mode-banner" class="alert alert-warn">
+          <strong>Core Mode Active:</strong> Official thermal sales invoice printing is locked until BIR Accreditation &amp; PTU are approved. Use your handwritten BIR Sales Invoice booklet and record the SI# at the Admin Desk.
+        </div>
+
+        <div id="pos-queue-confirm" class="alert alert-ok hidden"></div>
 
         <div class="grid-2">
           <div>
@@ -107,18 +250,17 @@
             </div>
 
             <div class="card">
-              <h2>Recent Orders</h2>
+              <h2>Sent to Queue (Recent Orders)</h2>
               <div class="table-wrap" style="max-height:250px;">
                 <table>
                   <thead>
                     <tr>
-                      <th>Ref / SI#</th>
-                      <th>Manual SI#</th>
                       <th>Q#</th>
+                      <th>Ref / SI#</th>
                       <th>Discount</th>
                       <th class="num">Total</th>
+                      <th>Payment</th>
                       <th>Status</th>
-                      <th>Actions</th>
                     </tr>
                   </thead>
                   <tbody id="pos-recent-orders"></tbody>
@@ -129,8 +271,8 @@
 
           <div>
             <div class="card">
-              <h2>Current Order Cart</h2>
-              <div class="table-wrap" style="max-height:200px;">
+              <h2>Order Cart</h2>
+              <div class="table-wrap" style="max-height:220px;">
                 <table>
                   <thead>
                     <tr>
@@ -175,17 +317,10 @@
               </div>
 
               <div class="row">
-                <div id="pos-manual-inv-wrap">
-                  <label for="pos-manual-inv">Manual BIR Booklet SI# (optional)</label>
-                  <input type="text" id="pos-manual-inv" placeholder="e.g. 001234" />
-                </div>
                 <div>
                   <label for="pos-patient">Patient Name</label>
                   <input type="text" id="pos-patient" placeholder="Optional" />
                 </div>
-              </div>
-
-              <div class="row">
                 <div>
                   <label for="pos-doctor">Doctor Name (Rx)</label>
                   <input type="text" id="pos-doctor" placeholder="Optional" />
@@ -202,29 +337,14 @@
                 <div class="totals-row"><span>VATable Sales</span><span id="tot-vatable">PHP 0.00</span></div>
                 <div class="totals-row"><span>VAT-Exempt Sales</span><span id="tot-vatex">PHP 0.00</span></div>
                 <div class="totals-row"><span>12% VAT</span><span id="tot-vat">PHP 0.00</span></div>
-                <div class="totals-row grand"><span>TOTAL DUE</span><span id="tot-net">PHP 0.00</span></div>
+                <div class="totals-row grand"><span>EST. TOTAL DUE</span><span id="tot-net">PHP 0.00</span></div>
               </div>
 
-              <div class="row">
-                <div>
-                  <label for="pos-pay-method">Payment Method</label>
-                  <select id="pos-pay-method">
-                    <option value="Cash">Cash</option>
-                    <option value="Card">Card</option>
-                    <option value="EWallet">E-Wallet (GCash / Maya)</option>
-                  </select>
-                </div>
-                <div>
-                  <label for="pos-tendered">Amount Tendered (PHP)</label>
-                  <input type="number" id="pos-tendered" step="0.01" min="0" value="0" />
-                </div>
-                <div>
-                  <label>Change</label>
-                  <input type="text" id="pos-change" readonly value="PHP 0.00" />
-                </div>
-              </div>
+              <p style="font-size:12px;color:#64748b;margin:4px 0 10px;">
+                Orders are sent directly to the <strong>Admin Desk Queue</strong> for payment tendering, change of bills, and completion.
+              </p>
 
-              <button id="pos-checkout-btn" class="btn btn-lg" style="margin-top:10px;">Complete Sale &amp; Deduct FEFO Stock</button>
+              <button id="pos-checkout-btn" class="btn btn-lg">Send Order to Queue</button>
             </div>
           </div>
         </div>
@@ -338,27 +458,6 @@
         </div>
       </section>
 
-      <!-- TAB: QUEUE -->
-      <section id="tab-queue" class="hidden">
-        <div class="card">
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
-            <h2 style="margin:0;">Dispensing Queue Management</h2>
-            <div style="display:flex;gap:8px;">
-              <button id="queue-refresh-btn" class="btn btn-secondary btn-sm">Refresh</button>
-              <a href="/queue" target="_blank" class="btn btn-sm">Open Customer TV Board</a>
-            </div>
-          </div>
-          <div class="table-wrap">
-            <table>
-              <thead>
-                <tr><th>Queue #</th><th>Ref / SI#</th><th>Patient</th><th class="num">Total</th><th>Status</th><th>Actions</th></tr>
-              </thead>
-              <tbody id="queue-list-body"></tbody>
-            </table>
-          </div>
-        </div>
-      </section>
-
       <!-- TAB: REPORTS & AUDIT -->
       <section id="tab-reports" class="hidden">
         <div class="row" style="margin-bottom:12px;">
@@ -370,10 +469,10 @@
         </div>
 
         <div class="grid-4" style="margin-bottom:14px;">
-          <div class="kpi"><div class="label">Transactions</div><div class="val" id="kpi-tx">0</div></div>
+          <div class="kpi"><div class="label">Paid Transactions</div><div class="val" id="kpi-tx">0</div></div>
           <div class="kpi"><div class="label">Gross Sales</div><div class="val" id="kpi-gross">PHP 0.00</div></div>
           <div class="kpi"><div class="label">Discounts</div><div class="val" id="kpi-disc">PHP 0.00</div></div>
-          <div class="kpi"><div class="label">Net Sales</div><div class="val" id="kpi-net">PHP 0.00</div></div>
+          <div class="kpi"><div class="label">Net Collected Sales</div><div class="val" id="kpi-net">PHP 0.00</div></div>
         </div>
 
         <!-- Hidden BIR RMO 24-2023 Panel (visible only when BirPosModeEnabled == true) -->
@@ -424,7 +523,7 @@
             </div>
             <div class="row">
               <label style="display:flex;align-items:center;gap:6px;"><input type="checkbox" id="set-vat-reg" style="width:auto;" /> VAT Registered (12%)</label>
-              <div><label>VAT Rate</label><input type="number" id="set-vat-rate" step="0.01" value="0.12" /></div>
+              <div><label>VAT Rate</label><input id="set-vat-rate" step="0.01" value="0.12" /></div>
             </div>
 
             <h3 style="margin-top:14px;">Printer Module (No Crystal Reports)</h3>
@@ -495,9 +594,9 @@
               <div>
                 <label>Role</label>
                 <select id="usr-role">
-                  <option value="Cashier">Cashier</option>
+                  <option value="Cashier">Cashier (Order Entry Only)</option>
                   <option value="Pharmacist">Pharmacist</option>
-                  <option value="Admin">Admin</option>
+                  <option value="Admin">Admin (Full Desk &amp; Controls)</option>
                 </select>
               </div>
               <div class="shrink"><button id="usr-create-btn" class="btn">Add User</button></div>

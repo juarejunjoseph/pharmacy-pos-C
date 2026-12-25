@@ -9,60 +9,101 @@ namespace POS.Tests;
 public sealed class WebHostApiTests
 {
     [Fact]
-    public async Task WebHost_EndToEndSetupLoginAuthAndQueueBoardWork()
+    public async Task WebHost_EnforcesCashierQueueOnly_AndAdminUnifiedTenderChangeBillsFlow()
     {
         var dataDir = Path.Combine(Path.GetTempPath(), $"pharmacy-web-test-{Guid.NewGuid():N}");
         await using var host = new PosWebHost(new PosServerOptions(dataDir, Port: 0, BindAllInterfaces: false, SeedDemoData: true));
         try
         {
             await host.StartAsync();
-            var handler = new HttpClientHandler { CookieContainer = new CookieContainer(), UseCookies = true };
-            using var client = new HttpClient(handler) { BaseAddress = new Uri(host.LocalUrl) };
+
+            var adminHandler = new HttpClientHandler { CookieContainer = new CookieContainer(), UseCookies = true };
+            using var adminClient = new HttpClient(adminHandler) { BaseAddress = new Uri(host.LocalUrl) };
+
+            var cashierHandler = new HttpClientHandler { CookieContainer = new CookieContainer(), UseCookies = true };
+            using var cashierClient = new HttpClient(cashierHandler) { BaseAddress = new Uri(host.LocalUrl) };
 
             // 1. Health shows uninitialized
-            var health1 = await client.GetFromJsonAsync<JsonElement>("/api/health");
+            var health1 = await adminClient.GetFromJsonAsync<JsonElement>("/api/health");
             Assert.Equal("ok", health1.GetProperty("status").GetString());
             Assert.False(health1.GetProperty("initialized").GetBoolean());
             Assert.False(health1.GetProperty("birModeEnabled").GetBoolean());
 
             // 2. Protected route returns 401 before login
-            var unauth = await client.GetAsync("/api/medicines");
-            Assert.Equal(HttpStatusCode.Unauthorized, unauth.StatusCode);
+            Assert.Equal(HttpStatusCode.Unauthorized, (await adminClient.GetAsync("/api/medicines")).StatusCode);
 
-            // 3. First-run setup
-            var setupRes = await client.PostAsJsonAsync("/api/setup", new { adminPassword = "StrongAdminPass123!" });
-            Assert.Equal(HttpStatusCode.OK, setupRes.StatusCode);
+            // 3. First-run setup + Admin login + Create Cashier user
+            Assert.Equal(HttpStatusCode.OK, (await adminClient.PostAsJsonAsync("/api/setup", new { adminPassword = "StrongAdminPass123!" })).StatusCode);
+            Assert.Equal(HttpStatusCode.OK, (await adminClient.PostAsJsonAsync("/api/auth/login", new { username = "admin", password = "StrongAdminPass123!" })).StatusCode);
+            Assert.Equal(HttpStatusCode.OK, (await adminClient.PostAsJsonAsync("/api/users", new { username = "cashier1", password = "CashierPassword123!", role = "Cashier" })).StatusCode);
 
-            // 4. Login as admin
-            var loginRes = await client.PostAsJsonAsync("/api/auth/login", new { username = "admin", password = "StrongAdminPass123!" });
-            Assert.Equal(HttpStatusCode.OK, loginRes.StatusCode);
-
-            // 5. Demo Paracetamol is seeded
-            var meds = await client.GetFromJsonAsync<JsonElement>("/api/medicines");
-            Assert.True(meds.GetArrayLength() >= 1);
+            // 4. Cashier signs in and sends an order to the queue (even if payImmediately=true is sent, API forces unpaid!)
+            Assert.Equal(HttpStatusCode.OK, (await cashierClient.PostAsJsonAsync("/api/auth/login", new { username = "cashier1", password = "CashierPassword123!" })).StatusCode);
+            var meds = await cashierClient.GetFromJsonAsync<JsonElement>("/api/medicines");
             var firstMedId = meds[0].GetProperty("id").GetInt64();
 
-            // 6. Create order in Core Mode
-            var orderRes = await client.PostAsJsonAsync("/api/orders", new
+            var orderRes = await cashierClient.PostAsJsonAsync("/api/orders", new
             {
-                items = new[] { new { medicineId = firstMedId, quantity = 3, isPackUnit = false } },
-                manualInvoiceNumber = "SI-BOOKLET-001",
+                items = new[] { new { medicineId = firstMedId, quantity = 10, isPackUnit = false } },
+                payImmediately = true,
                 paymentMethod = "Cash",
                 amountTendered = 100
             });
             Assert.Equal(HttpStatusCode.OK, orderRes.StatusCode);
             var orderJson = await orderRes.Content.ReadFromJsonAsync<JsonElement>();
             var orderId = orderJson.GetProperty("id").GetInt64();
+            Assert.Equal("Unpaid", orderJson.GetProperty("paymentStatus").GetString());
+            Assert.Equal("Pending", orderJson.GetProperty("orderStatus").GetString());
 
-            // 7. Printing official thermal invoice in Core Mode is blocked with 409 Conflict
-            var printRes = await client.PostAsync($"/api/orders/{orderId}/print-invoice", null);
-            Assert.Equal(HttpStatusCode.Conflict, printRes.StatusCode);
+            // 5. Cashier is strictly blocked (403) from admin actions
+            Assert.Equal(HttpStatusCode.Forbidden, (await cashierClient.PostAsJsonAsync($"/api/orders/{orderId}/tender", new { paymentMethod = "Cash", amountTendered = 100 })).StatusCode);
+            Assert.Equal(HttpStatusCode.Forbidden, (await cashierClient.PostAsJsonAsync($"/api/orders/{orderId}/void", new { reason = "test" })).StatusCode);
+            Assert.Equal(HttpStatusCode.Forbidden, (await cashierClient.PostAsJsonAsync($"/api/orders/{orderId}/queue-status", new { status = "Completed" })).StatusCode);
+            Assert.Equal(HttpStatusCode.Forbidden, (await cashierClient.GetAsync("/api/users")).StatusCode);
+            Assert.Equal(HttpStatusCode.Forbidden, (await cashierClient.GetAsync("/api/reports/daily")).StatusCode);
 
-            // 8. Public queue board returns queue number without patient name or totals
+            // 6. Admin cannot mark unpaid order Completed before tender
+            var prematureComplete = await adminClient.PostAsJsonAsync($"/api/orders/{orderId}/queue-status", new { status = "Completed" });
+            Assert.Equal(HttpStatusCode.Conflict, prematureComplete.StatusCode);
+
+            // 7. Admin tenders PHP 20, then changes bill to PHP 100 and completes
+            var tender1 = await adminClient.PostAsJsonAsync($"/api/orders/{orderId}/tender", new
+            {
+                paymentMethod = "Cash",
+                amountTendered = 20,
+                manualInvoiceNumber = "SI-BOOKLET-001",
+                completeImmediately = false
+            });
+            Assert.Equal(HttpStatusCode.OK, tender1.StatusCode);
+            var t1Json = await tender1.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.Equal("Paid", t1Json.GetProperty("paymentStatus").GetString());
+            Assert.Equal(19m, t1Json.GetProperty("changeGiven").GetDecimal());
+
+            var tender2 = await adminClient.PostAsJsonAsync($"/api/orders/{orderId}/tender", new
+            {
+                paymentMethod = "Cash",
+                amountTendered = 100,
+                completeImmediately = true
+            });
+            Assert.Equal(HttpStatusCode.OK, tender2.StatusCode);
+            var t2Json = await tender2.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.Equal("Completed", t2Json.GetProperty("orderStatus").GetString());
+            Assert.Equal(99m, t2Json.GetProperty("changeGiven").GetDecimal());
+
+            // 8. Printing official thermal invoice in Core Mode is still blocked with 409 Conflict
+            Assert.Equal(HttpStatusCode.Conflict, (await adminClient.PostAsync($"/api/orders/{orderId}/print-invoice", null)).StatusCode);
+
+            // 9. Create a second queued order to verify public queue board works
+            var order2Res = await cashierClient.PostAsJsonAsync("/api/orders", new
+            {
+                items = new[] { new { medicineId = firstMedId, quantity = 2, isPackUnit = false } }
+            });
+            Assert.Equal(HttpStatusCode.OK, order2Res.StatusCode);
+
             using var anonClient = new HttpClient { BaseAddress = new Uri(host.LocalUrl) };
             var queueBoard = await anonClient.GetFromJsonAsync<JsonElement>("/api/queue/board");
             Assert.Equal(1, queueBoard.GetArrayLength());
-            Assert.Equal(1, queueBoard[0].GetProperty("queueNumber").GetInt32());
+            Assert.Equal(2, queueBoard[0].GetProperty("queueNumber").GetInt32());
         }
         finally
         {

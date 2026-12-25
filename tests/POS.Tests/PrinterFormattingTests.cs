@@ -25,6 +25,7 @@ public sealed class PrinterFormattingTests
         ZeroRatedSales: 0m,
         VatAmount: 0m,
         TotalAmount: 80.00m,
+        PaymentStatus: PaymentStatus.Paid,
         OrderStatus: OrderStatus.Pending,
         CashierUserId: 1,
         CashierUsername: "admin",

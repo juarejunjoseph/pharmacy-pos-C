@@ -37,7 +37,7 @@ public sealed class BirReportingService(string connectionString)
         cmd.CommandText = """
             SELECT o.Id, o.InvoiceNumber, o.ManualInvoiceNumber, o.BirInvoiceSequence, o.QueueNumber,
                    o.PatientName, o.DiscountType, o.SubtotalAmount, o.DiscountAmount, o.TotalAmount,
-                   o.OrderStatus, o.CashierUserId, u.Username, o.ReprintCount, o.CreatedAt
+                   o.PaymentStatus, o.OrderStatus, o.CashierUserId, u.Username, o.ReprintCount, o.CreatedAt
             FROM Orders o
             JOIN Users u ON u.Id = o.CashierUserId
             WHERE substr(o.CreatedAt, 1, 10) BETWEEN $from AND $to
@@ -63,11 +63,12 @@ public sealed class BirReportingService(string connectionString)
                 reader.GetDecimal(7),
                 reader.GetDecimal(8),
                 reader.GetDecimal(9),
-                Enum.Parse<OrderStatus>(reader.GetString(10), true),
-                reader.GetInt64(11),
-                reader.GetString(12),
-                reader.GetInt32(13),
-                reader.GetString(14)));
+                Enum.TryParse<PaymentStatus>(reader.GetString(10), true, out var ps) ? ps : PaymentStatus.Unpaid,
+                Enum.Parse<OrderStatus>(reader.GetString(11), true),
+                reader.GetInt64(12),
+                reader.GetString(13),
+                reader.GetInt32(14),
+                reader.GetString(15)));
         }
 
         return results;
@@ -328,20 +329,22 @@ public sealed class BirReportingService(string connectionString)
             cmd.Transaction = transaction;
             cmd.CommandText = """
                 SELECT
-                    SUM(CASE WHEN o.OrderStatus <> 'Voided' THEN 1 ELSE 0 END),
+                    SUM(CASE WHEN o.OrderStatus <> 'Voided' AND o.PaymentStatus = 'Paid' THEN 1 ELSE 0 END),
                     SUM(CASE WHEN o.OrderStatus = 'Voided' THEN 1 ELSE 0 END),
-                    COALESCE(SUM(CASE WHEN o.OrderStatus <> 'Voided' THEN o.SubtotalAmount ELSE 0 END), 0),
-                    COALESCE(SUM(CASE WHEN o.OrderStatus <> 'Voided' THEN o.DiscountAmount ELSE 0 END), 0),
-                    COALESCE(SUM(CASE WHEN o.OrderStatus <> 'Voided' THEN o.TotalAmount ELSE 0 END), 0),
-                    COALESCE(SUM(CASE WHEN o.OrderStatus <> 'Voided' THEN o.VatableSales ELSE 0 END), 0),
-                    COALESCE(SUM(CASE WHEN o.OrderStatus <> 'Voided' THEN o.VatExemptSales ELSE 0 END), 0),
-                    COALESCE(SUM(CASE WHEN o.OrderStatus <> 'Voided' THEN o.ZeroRatedSales ELSE 0 END), 0),
-                    COALESCE(SUM(CASE WHEN o.OrderStatus <> 'Voided' THEN o.VatAmount ELSE 0 END), 0),
-                    COALESCE(SUM(CASE WHEN o.OrderStatus <> 'Voided' AND p.PaymentMethod = 'Cash' THEN o.TotalAmount ELSE 0 END), 0),
-                    COALESCE(SUM(CASE WHEN o.OrderStatus <> 'Voided' AND p.PaymentMethod = 'Card' THEN o.TotalAmount ELSE 0 END), 0),
-                    COALESCE(SUM(CASE WHEN o.OrderStatus <> 'Voided' AND p.PaymentMethod = 'EWallet' THEN o.TotalAmount ELSE 0 END), 0)
+                    COALESCE(SUM(CASE WHEN o.OrderStatus <> 'Voided' AND o.PaymentStatus = 'Paid' THEN o.SubtotalAmount ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN o.OrderStatus <> 'Voided' AND o.PaymentStatus = 'Paid' THEN o.DiscountAmount ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN o.OrderStatus <> 'Voided' AND o.PaymentStatus = 'Paid' THEN o.TotalAmount ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN o.OrderStatus <> 'Voided' AND o.PaymentStatus = 'Paid' THEN o.VatableSales ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN o.OrderStatus <> 'Voided' AND o.PaymentStatus = 'Paid' THEN o.VatExemptSales ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN o.OrderStatus <> 'Voided' AND o.PaymentStatus = 'Paid' THEN o.ZeroRatedSales ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN o.OrderStatus <> 'Voided' AND o.PaymentStatus = 'Paid' THEN o.VatAmount ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN o.OrderStatus <> 'Voided' AND o.PaymentStatus = 'Paid' AND p.PaymentMethod = 'Cash' THEN o.TotalAmount ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN o.OrderStatus <> 'Voided' AND o.PaymentStatus = 'Paid' AND p.PaymentMethod = 'Card' THEN o.TotalAmount ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN o.OrderStatus <> 'Voided' AND o.PaymentStatus = 'Paid' AND p.PaymentMethod = 'EWallet' THEN o.TotalAmount ELSE 0 END), 0)
                 FROM Orders o
-                LEFT JOIN Payments p ON p.OrderId = o.Id
+                LEFT JOIN Payments p ON p.Id = (
+                    SELECT MAX(p2.Id) FROM Payments p2 WHERE p2.OrderId = o.Id
+                )
                 WHERE substr(o.CreatedAt, 1, 10) = $date;
                 """;
             cmd.Parameters.AddWithValue("$date", businessDate);

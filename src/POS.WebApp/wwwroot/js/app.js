@@ -2,7 +2,12 @@ let state = {
   user: null,
   settings: null,
   medicines: [],
-  cart: []
+  cart: [],
+  activeTab: 'pos',
+  deskFilter: 'active',
+  deskOrders: [],
+  selectedOrder: null,
+  deskPollTimer: null
 };
 
 const $ = (id) => document.getElementById(id);
@@ -25,6 +30,7 @@ async function api(url, opts = {}) {
     ...opts
   });
   if (res.status === 401 && url !== '/api/auth/login' && url !== '/api/auth/me') {
+    stopDeskPolling();
     showLogin();
     throw new Error('Session expired. Please sign in again.');
   }
@@ -37,12 +43,14 @@ async function api(url, opts = {}) {
 }
 
 function showSetup() {
+  stopDeskPolling();
   $('setup-screen').classList.remove('hidden');
   $('login-screen').classList.add('hidden');
   $('app-shell').classList.add('hidden');
 }
 
 function showLogin() {
+  stopDeskPolling();
   $('setup-screen').classList.add('hidden');
   $('login-screen').classList.remove('hidden');
   $('app-shell').classList.add('hidden');
@@ -76,10 +84,66 @@ async function boot() {
 
 async function enterApp() {
   showApp();
-  $('header-user').textContent = `${state.user.username} (${state.user.role})`;
-  $('tab-btn-settings').classList.toggle('hidden', state.user.role !== 'Admin');
+  const role = state.user.role;
+  const isCashier = role === 'Cashier';
+  const isAdmin = role === 'Admin';
+  $('header-user').textContent = `${state.user.username} (${role})`;
+
+  // Strict role-based UI visibility:
+  // Cashier ONLY sees Cashier POS.
+  // Admin sees everything and lands on Admin Desk (Queue, Tender, Change of Bills, Void, Complete).
+  $('tab-btn-desk').classList.toggle('hidden', isCashier);
+  $('tab-btn-pos').classList.remove('hidden');
+  $('tab-btn-inventory').classList.toggle('hidden', isCashier);
+  $('tab-btn-reports').classList.toggle('hidden', isCashier);
+  $('tab-btn-settings').classList.toggle('hidden', !isAdmin);
+  $('header-queue-tv').classList.toggle('hidden', isCashier);
+  $('nav-tabs').classList.toggle('hidden', isCashier);
+
+  state.selectedOrder = null;
   await loadSettings();
-  await Promise.all([searchPosMedicines(), loadRecentOrders(), loadInventory(), loadQueue()]);
+  if (isCashier) {
+    await switchTab('pos');
+    await Promise.all([searchPosMedicines(), loadRecentOrders()]);
+  } else {
+    await switchTab('desk');
+    await Promise.all([loadDeskQueue(), searchPosMedicines(), loadRecentOrders()]);
+  }
+}
+
+async function switchTab(tab) {
+  state.activeTab = tab;
+  document.querySelectorAll('.nav-tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
+  ['desk', 'pos', 'inventory', 'reports', 'settings'].forEach((t) => {
+    $(`tab-${t}`).classList.toggle('hidden', t !== tab);
+  });
+
+  if (tab === 'desk') {
+    await loadDeskQueue();
+    startDeskPolling();
+  } else {
+    stopDeskPolling();
+  }
+  if (tab === 'pos') await Promise.all([searchPosMedicines(), loadRecentOrders()]);
+  if (tab === 'inventory') await loadInventory();
+  if (tab === 'reports') await loadReports();
+  if (tab === 'settings') { await loadSettings(); await loadUsers(); }
+}
+
+function startDeskPolling() {
+  stopDeskPolling();
+  state.deskPollTimer = setInterval(() => {
+    if (state.user && state.activeTab === 'desk') {
+      loadDeskQueue(true);
+    }
+  }, 3000);
+}
+
+function stopDeskPolling() {
+  if (state.deskPollTimer) {
+    clearInterval(state.deskPollTimer);
+    state.deskPollTimer = null;
+  }
 }
 
 function applyModeUi() {
@@ -91,7 +155,7 @@ function applyModeUi() {
   badge.textContent = bir ? 'BIR POS MODE ACTIVE' : 'CORE MODE (Manual BIR Booklet)';
   badge.className = bir ? 'badge badge-bir' : 'badge badge-core';
   $('core-mode-banner').classList.toggle('hidden', bir);
-  $('pos-manual-inv-wrap').classList.toggle('hidden', bir);
+  $('desk-manual-si-wrap').classList.toggle('hidden', bir);
   $('bir-reports-panel').classList.toggle('hidden', !bir);
 }
 
@@ -163,9 +227,11 @@ $('login-btn').addEventListener('click', async () => {
 $('login-pass').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('login-btn').click(); });
 
 $('logout-btn').addEventListener('click', async () => {
+  stopDeskPolling();
   await api('/api/auth/logout', { method: 'POST' });
   state.user = null;
   state.cart = [];
+  state.selectedOrder = null;
   showLogin();
 });
 
@@ -173,18 +239,286 @@ $('logout-btn').addEventListener('click', async () => {
 $('nav-tabs').addEventListener('click', async (e) => {
   const btn = e.target.closest('.nav-tab');
   if (!btn) return;
-  const tab = btn.dataset.tab;
-  document.querySelectorAll('.nav-tab').forEach((b) => b.classList.toggle('active', b === btn));
-  ['pos', 'inventory', 'queue', 'reports', 'settings'].forEach((t) => {
-    $(`tab-${t}`).classList.toggle('hidden', t !== tab);
-  });
-  if (tab === 'inventory') await loadInventory();
-  if (tab === 'queue') await loadQueue();
-  if (tab === 'reports') await loadReports();
-  if (tab === 'settings') { await loadSettings(); await loadUsers(); }
+  await switchTab(btn.dataset.tab);
 });
 
-// -------- POS --------
+// -------- UNIFIED ADMIN DESK --------
+$('desk-filters').addEventListener('click', async (e) => {
+  const btn = e.target.closest('.filter-pill');
+  if (!btn) return;
+  state.deskFilter = btn.dataset.filter;
+  document.querySelectorAll('.filter-pill').forEach((p) => p.classList.toggle('active', p === btn));
+  renderDeskQueue();
+});
+
+$('desk-refresh-btn').addEventListener('click', () => loadDeskQueue(false));
+
+async function loadDeskQueue(silent = false) {
+  try {
+    state.deskOrders = await api('/api/orders?limit=150');
+    renderDeskQueue();
+    if (state.selectedOrder && !silent) {
+      const stillExists = state.deskOrders.some((o) => o.id === state.selectedOrder.id);
+      if (stillExists) {
+        await selectDeskOrder(state.selectedOrder.id, true);
+      }
+    }
+  } catch (e) {
+    if (!silent) toast(e.message, 'err');
+  }
+}
+
+function getFilteredDeskOrders() {
+  const f = state.deskFilter;
+  if (f === 'active') return state.deskOrders.filter((o) => o.orderStatus === 'Pending' || o.orderStatus === 'ReadyForPickup');
+  if (f === 'unpaid') return state.deskOrders.filter((o) => o.paymentStatus === 'Unpaid' && o.orderStatus !== 'Voided');
+  if (f === 'all') return state.deskOrders;
+  return state.deskOrders.filter((o) => o.orderStatus === f);
+}
+
+function renderDeskQueue() {
+  const rows = getFilteredDeskOrders();
+  const selId = state.selectedOrder?.id;
+  $('desk-queue-body').innerHTML = rows.length === 0
+    ? '<tr><td colspan="6" style="text-align:center;color:#64748b;padding:24px;">No orders in this filter.</td></tr>'
+    : rows.map((o) => `
+      <tr class="queue-row ${o.id === selId ? 'selected' : ''}" onclick="selectDeskOrder(${o.id})">
+        <td><strong>#${o.queueNumber}</strong></td>
+        <td>${esc(o.invoiceNumber)}${o.manualInvoiceNumber ? `<br><small style="color:#64748b">SI: ${esc(o.manualInvoiceNumber)}</small>` : ''}</td>
+        <td>${esc(o.cashierUsername)}</td>
+        <td class="num"><strong>${money(o.totalAmount)}</strong></td>
+        <td><span class="badge ${o.paymentStatus === 'Paid' ? 'badge-paid' : 'badge-unpaid'}">${esc(o.paymentStatus)}</span></td>
+        <td><span class="badge ${o.orderStatus === 'Voided' ? 'badge-danger' : o.orderStatus === 'Completed' ? 'badge-bir' : o.orderStatus === 'ReadyForPickup' ? 'badge-info' : 'badge-core'}">${esc(o.orderStatus)}</span></td>
+      </tr>`).join('');
+}
+
+window.selectDeskOrder = async (orderId, preserveInput = false) => {
+  try {
+    const order = await api(`/api/orders/${orderId}`);
+    state.selectedOrder = order;
+    renderDeskQueue();
+    renderDeskDetail(order, preserveInput);
+  } catch (e) {
+    toast(e.message, 'err');
+  }
+};
+
+function renderDeskDetail(order, preserveInput = false) {
+  $('desk-empty-state').classList.add('hidden');
+  $('desk-detail-content').classList.remove('hidden');
+
+  const isAdmin = state.user.role === 'Admin';
+  const isVoided = order.orderStatus === 'Voided';
+  const isPaid = order.paymentStatus === 'Paid';
+  const birEnabled = !!(state.settings && state.settings.birPosModeEnabled);
+
+  $('desk-q-num').textContent = `#${order.queueNumber}`;
+  $('desk-inv-num').textContent = order.invoiceNumber + (order.manualInvoiceNumber ? `  •  Manual SI: ${order.manualInvoiceNumber}` : '');
+  $('desk-meta').textContent = `By ${order.cashierUsername}  •  ${order.createdAt.slice(0, 19).replace('T', ' ')}`;
+
+  const payBadge = $('desk-pay-badge');
+  payBadge.textContent = order.paymentStatus.toUpperCase();
+  payBadge.className = `badge ${isPaid ? 'badge-paid' : 'badge-unpaid'}`;
+
+  const stBadge = $('desk-status-badge');
+  stBadge.textContent = order.orderStatus;
+  stBadge.className = `badge ${isVoided ? 'badge-danger' : order.orderStatus === 'Completed' ? 'badge-bir' : order.orderStatus === 'ReadyForPickup' ? 'badge-info' : 'badge-core'}`;
+
+  const pParts = [];
+  if (order.patientName) pParts.push(`Patient: <strong>${esc(order.patientName)}</strong>`);
+  if (order.doctorName) pParts.push(`Rx Dr.: ${esc(order.doctorName)}${order.doctorLicense ? ` (${esc(order.doctorLicense)})` : ''}`);
+  if (order.discountIdNumber) pParts.push(`ID: ${esc(order.discountIdNumber)} ${esc(order.discountHolderName || '')}`);
+  $('desk-patient-meta').innerHTML = pParts.join(' &nbsp;•&nbsp; ');
+
+  $('desk-items-body').innerHTML = order.items.map((it) => `
+    <tr>
+      <td><strong>${esc(it.medicineName)}</strong> ${esc(it.strength)}</td>
+      <td>${esc(it.batchNumber)}<br><small style="color:#64748b">Exp: ${esc(it.expiryDate)}</small></td>
+      <td class="num">${it.quantityInBaseUnits} ${esc(it.baseUnit)}</td>
+      <td class="num">${money(it.unitPrice)}</td>
+      <td class="num">${money(it.subtotal)}</td>
+    </tr>`).join('');
+
+  $('desk-gross').textContent = money(order.subtotalAmount);
+  $('desk-disc-label').textContent = order.discountType;
+  $('desk-disc').textContent = money(order.discountAmount);
+  $('desk-vatable').textContent = money(order.vatableSales);
+  $('desk-vatex').textContent = money(order.vatExemptSales);
+  $('desk-vat').textContent = money(order.vatAmount);
+  $('desk-total').textContent = money(order.totalAmount);
+
+  const voidBanner = $('desk-voided-banner');
+  if (isVoided) {
+    voidBanner.textContent = `ORDER VOIDED — Stock restored to FEFO batches. Reason: ${order.voidReason || 'Not specified'}`;
+    voidBanner.classList.remove('hidden');
+  } else {
+    voidBanner.classList.add('hidden');
+  }
+
+  $('desk-tender-panel').classList.toggle('hidden', isVoided);
+  if (!isVoided) {
+    const paidInfo = $('desk-paid-info');
+    if (isPaid) {
+      paidInfo.textContent = `Currently Paid: ${order.paymentMethod} ${money(order.amountTendered)}  |  Change Given: ${money(order.changeGiven)}. Enter a new bill amount below to perform a Change of Bills.`;
+      paidInfo.classList.remove('hidden');
+    } else {
+      paidInfo.classList.add('hidden');
+    }
+
+    if (!preserveInput) {
+      $('desk-pay-method').value = order.paymentMethod || 'Cash';
+      $('desk-manual-si').value = order.manualInvoiceNumber || '';
+      $('desk-tendered').value = isPaid ? order.amountTendered : order.totalAmount;
+    }
+
+    $('desk-accept-btn').textContent = isPaid ? 'Update Tender / Change Bills' : 'Accept Payment';
+    $('desk-accept-btn').classList.toggle('hidden', !isAdmin);
+    $('desk-accept-complete-btn').textContent = isPaid ? 'Update Bills & Complete' : 'Accept & Complete';
+    $('desk-accept-complete-btn').classList.toggle('hidden', !isAdmin);
+    $('desk-void-btn').classList.toggle('hidden', !isAdmin);
+    $('desk-complete-btn').disabled = !isPaid || order.orderStatus === 'Completed';
+    $('desk-pay-method').disabled = !isAdmin;
+    $('desk-tendered').disabled = !isAdmin;
+    $('desk-manual-si').disabled = !isAdmin;
+    $('desk-quick-bills').classList.toggle('hidden', !isAdmin);
+
+    updateDeskChangeDisplay();
+  }
+
+  $('desk-print-si-btn').classList.toggle('hidden', !birEnabled || isVoided);
+  $('desk-print-si-btn').textContent = order.reprintCount > 0 ? 'Reprint BIR SI' : 'Print BIR SI';
+}
+
+function updateDeskChangeDisplay() {
+  const order = state.selectedOrder;
+  if (!order) return;
+  const method = $('desk-pay-method').value;
+  const total = Number(order.totalAmount || 0);
+  const tendered = method === 'Cash' ? parseFloat($('desk-tendered').value || '0') : total;
+  const diff = tendered - total;
+  const box = $('desk-change-box');
+  if (method === 'Cash' && diff < -0.001) {
+    box.classList.add('short');
+    $('desk-change-label').textContent = 'Short / Balance Due';
+    $('desk-change-val').textContent = money(Math.abs(diff));
+  } else {
+    box.classList.remove('short');
+    $('desk-change-label').textContent = 'Change Due';
+    $('desk-change-val').textContent = money(Math.max(0, diff));
+  }
+}
+
+$('desk-pay-method').addEventListener('change', () => {
+  const order = state.selectedOrder;
+  if (order && $('desk-pay-method').value !== 'Cash') {
+    $('desk-tendered').value = order.totalAmount;
+  }
+  updateDeskChangeDisplay();
+});
+$('desk-tendered').addEventListener('input', updateDeskChangeDisplay);
+
+$('desk-quick-bills').addEventListener('click', (e) => {
+  const btn = e.target.closest('.bill-btn');
+  if (!btn || !state.selectedOrder) return;
+  const bill = btn.dataset.bill;
+  $('desk-pay-method').value = 'Cash';
+  if (bill === 'exact') {
+    $('desk-tendered').value = Number(state.selectedOrder.totalAmount).toFixed(2);
+  } else if (bill === 'clear') {
+    $('desk-tendered').value = '0';
+  } else {
+    const current = parseFloat($('desk-tendered').value || '0');
+    $('desk-tendered').value = (current + parseFloat(bill)).toFixed(2);
+  }
+  updateDeskChangeDisplay();
+});
+
+async function submitDeskTender(completeImmediately) {
+  const order = state.selectedOrder;
+  if (!order) return;
+  try {
+    const updated = await api(`/api/orders/${order.id}/tender`, {
+      method: 'POST',
+      body: JSON.stringify({
+        paymentMethod: $('desk-pay-method').value,
+        amountTendered: parseFloat($('desk-tendered').value || '0'),
+        manualInvoiceNumber: $('desk-manual-si').value.trim(),
+        completeImmediately
+      })
+    });
+    state.selectedOrder = updated;
+    toast(`Saved ${updated.invoiceNumber} — Change: ${money(updated.changeGiven)} (${updated.orderStatus})`);
+    await loadDeskQueue(true);
+    renderDeskDetail(updated);
+    await loadRecentOrders();
+  } catch (e) {
+    toast(e.message, 'err');
+  }
+}
+
+$('desk-accept-btn').addEventListener('click', () => submitDeskTender(false));
+$('desk-accept-complete-btn').addEventListener('click', () => submitDeskTender(true));
+
+$('desk-call-btn').addEventListener('click', async () => {
+  if (!state.selectedOrder) return;
+  try {
+    const updated = await api(`/api/queue/${state.selectedOrder.id}/announce`, { method: 'POST' });
+    state.selectedOrder = updated;
+    toast(`Queue #${updated.queueNumber} called!`);
+    await loadDeskQueue(true);
+    renderDeskDetail(updated, true);
+  } catch (e) { toast(e.message, 'err'); }
+});
+
+$('desk-complete-btn').addEventListener('click', async () => {
+  if (!state.selectedOrder) return;
+  try {
+    const updated = await api(`/api/orders/${state.selectedOrder.id}/queue-status`, {
+      method: 'POST',
+      body: JSON.stringify({ status: 'Completed' })
+    });
+    state.selectedOrder = updated;
+    toast(`Queue #${updated.queueNumber} marked Completed!`);
+    await loadDeskQueue(true);
+    renderDeskDetail(updated);
+  } catch (e) { toast(e.message, 'err'); }
+});
+
+$('desk-void-btn').addEventListener('click', async () => {
+  if (!state.selectedOrder) return;
+  const reason = prompt(`Enter reason for voiding ${state.selectedOrder.invoiceNumber} (Queue #${state.selectedOrder.queueNumber}):`);
+  if (!reason) return;
+  try {
+    const updated = await api(`/api/orders/${state.selectedOrder.id}/void`, {
+      method: 'POST',
+      body: JSON.stringify({ reason })
+    });
+    state.selectedOrder = updated;
+    toast(`Order ${updated.invoiceNumber} voided and stock restored.`);
+    await Promise.all([loadDeskQueue(true), searchPosMedicines(), loadRecentOrders()]);
+    renderDeskDetail(updated);
+  } catch (e) { toast(e.message, 'err'); }
+});
+
+$('desk-print-si-btn').addEventListener('click', async () => {
+  if (!state.selectedOrder) return;
+  try {
+    const reprint = state.selectedOrder.reprintCount > 0;
+    const r = await api(`/api/orders/${state.selectedOrder.id}/print-invoice?reprint=${reprint}`, { method: 'POST' });
+    toast(r.message);
+    await selectDeskOrder(state.selectedOrder.id, true);
+  } catch (e) { toast(e.message, 'err'); }
+});
+
+$('desk-print-q-btn').addEventListener('click', async () => {
+  if (!state.selectedOrder) return;
+  try {
+    const r = await api(`/api/orders/${state.selectedOrder.id}/print-queue`, { method: 'POST' });
+    toast(r.message);
+  } catch (e) { toast(e.message, 'err'); }
+});
+
+// -------- POS (ORDER ENTRY -> ADMIN QUEUE) --------
 async function searchPosMedicines() {
   const q = $('pos-search').value.trim();
   const meds = await api(`/api/medicines?q=${encodeURIComponent(q)}`);
@@ -264,9 +598,7 @@ function getCheckoutPayload() {
     patientName: $('pos-patient').value.trim(),
     doctorName: $('pos-doctor').value.trim(),
     doctorLicense: $('pos-doctor-lic').value.trim(),
-    manualInvoiceNumber: $('pos-manual-inv').value.trim(),
-    paymentMethod: $('pos-pay-method').value,
-    amountTendered: parseFloat($('pos-tendered').value || '0')
+    payImmediately: false
   };
 }
 
@@ -274,41 +606,37 @@ async function refreshTaxPreview() {
   const dt = $('pos-discount-type').value;
   $('pos-promo-wrap').classList.toggle('hidden', dt !== 'Promo');
   $('pos-discount-id-wrap').classList.toggle('hidden', !['SeniorCitizen','PWD','SoloParent','NAAC'].includes(dt));
-  const payload = getCheckoutPayload();
-  const tax = await api('/api/orders/preview-tax', { method: 'POST', body: JSON.stringify(payload) });
+  const tax = await api('/api/orders/preview-tax', { method: 'POST', body: JSON.stringify(getCheckoutPayload()) });
   $('tot-gross').textContent = money(tax.grossSubtotal);
   $('tot-disc').textContent = money(tax.discountAmount);
   $('tot-vatable').textContent = money(tax.vatableSales);
   $('tot-vatex').textContent = money(tax.vatExemptSales);
   $('tot-vat').textContent = money(tax.vatAmount);
   $('tot-net').textContent = money(tax.netTotal);
-  window.__lastNetTotal = tax.netTotal;
-  updateChange();
 }
 
-function updateChange() {
-  const net = window.__lastNetTotal || 0;
-  const method = $('pos-pay-method').value;
-  const tendered = method === 'Cash' ? parseFloat($('pos-tendered').value || '0') : net;
-  $('pos-change').value = money(Math.max(0, tendered - net));
-}
-
-['pos-discount-type','pos-promo-amount','pos-pay-method'].forEach((id) => $(id).addEventListener('change', refreshTaxPreview));
-$('pos-tendered').addEventListener('input', updateChange);
+['pos-discount-type','pos-promo-amount'].forEach((id) => $(id).addEventListener('change', refreshTaxPreview));
 
 $('pos-checkout-btn').addEventListener('click', async () => {
   if (state.cart.length === 0) { toast('Add at least one medicine to cart.', 'err'); return; }
   try {
     const order = await api('/api/orders', { method: 'POST', body: JSON.stringify(getCheckoutPayload()) });
-    toast(`Sale completed: ${order.invoiceNumber} (Queue #${order.queueNumber})`);
+    const banner = $('pos-queue-confirm');
+    banner.textContent = `Order sent to Admin Queue — Queue #${order.queueNumber} (${order.invoiceNumber})  •  Total Due: ${money(order.totalAmount)}`;
+    banner.classList.remove('hidden');
+    toast(`Sent Queue #${order.queueNumber} to Admin Desk!`);
+
     state.cart = [];
-    $('pos-manual-inv').value = '';
     $('pos-patient').value = '';
     $('pos-doctor').value = '';
     $('pos-doctor-lic').value = '';
-    $('pos-tendered').value = '0';
+    $('pos-discount-id').value = '';
+    $('pos-discount-holder').value = '';
     await renderCart();
-    await Promise.all([searchPosMedicines(), loadRecentOrders(), loadQueue()]);
+    await Promise.all([searchPosMedicines(), loadRecentOrders()]);
+    if (state.user.role !== 'Cashier') {
+      await loadDeskQueue(true);
+    }
   } catch (e) {
     toast(e.message, 'err');
   }
@@ -316,43 +644,16 @@ $('pos-checkout-btn').addEventListener('click', async () => {
 
 async function loadRecentOrders() {
   const orders = await api('/api/orders?limit=25');
-  const bir = state.settings && state.settings.birPosModeEnabled;
   $('pos-recent-orders').innerHTML = orders.map((o) => `
     <tr>
-      <td><strong>${esc(o.invoiceNumber)}</strong></td>
-      <td>${esc(o.manualInvoiceNumber || '-')}</td>
-      <td>#${o.queueNumber}</td>
+      <td><strong>#${o.queueNumber}</strong></td>
+      <td>${esc(o.invoiceNumber)}</td>
       <td>${esc(o.discountType)}</td>
       <td class="num">${money(o.totalAmount)}</td>
-      <td><span class="badge ${o.orderStatus === 'Voided' ? 'badge-danger' : o.orderStatus === 'Completed' ? 'badge-bir' : 'badge-info'}">${esc(o.orderStatus)}</span></td>
-      <td style="white-space:nowrap;">
-        ${bir ? `<button class="btn btn-sm" onclick="printInvoice(${o.id}, ${o.reprintCount > 0})">${o.reprintCount > 0 ? 'Reprint SI' : 'Print SI'}</button>` : ''}
-        <button class="btn btn-secondary btn-sm" onclick="printQueue(${o.id})">Q-Ticket</button>
-        ${(o.orderStatus !== 'Voided' && state.user.role !== 'Cashier') ? `<button class="btn btn-danger btn-sm" onclick="voidOrder(${o.id})">Void</button>` : ''}
-      </td>
+      <td><span class="badge ${o.paymentStatus === 'Paid' ? 'badge-paid' : 'badge-unpaid'}">${esc(o.paymentStatus)}</span></td>
+      <td><span class="badge ${o.orderStatus === 'Voided' ? 'badge-danger' : o.orderStatus === 'Completed' ? 'badge-bir' : o.orderStatus === 'ReadyForPickup' ? 'badge-info' : 'badge-core'}">${esc(o.orderStatus)}</span></td>
     </tr>`).join('');
 }
-
-window.printInvoice = async (id, reprint) => {
-  try {
-    const r = await api(`/api/orders/${id}/print-invoice?reprint=${reprint}`, { method: 'POST' });
-    toast(r.message);
-    await loadRecentOrders();
-  } catch (e) { toast(e.message, 'err'); }
-};
-window.printQueue = async (id) => {
-  try { const r = await api(`/api/orders/${id}/print-queue`, { method: 'POST' }); toast(r.message); }
-  catch (e) { toast(e.message, 'err'); }
-};
-window.voidOrder = async (id) => {
-  const reason = prompt('Enter reason for voiding this order:');
-  if (!reason) return;
-  try {
-    await api(`/api/orders/${id}/void`, { method: 'POST', body: JSON.stringify({ reason }) });
-    toast('Order voided and stock restored.');
-    await Promise.all([loadRecentOrders(), searchPosMedicines(), loadQueue()]);
-  } catch (e) { toast(e.message, 'err'); }
-};
 
 // -------- Inventory --------
 async function loadInventory() {
@@ -448,34 +749,6 @@ $('q-btn').addEventListener('click', async () => {
   } catch (e) { toast(e.message, 'err'); }
 });
 
-// -------- Queue --------
-async function loadQueue() {
-  const orders = await api('/api/orders?limit=50');
-  const active = orders.filter((o) => o.orderStatus !== 'Voided');
-  $('queue-list-body').innerHTML = active.map((o) => `
-    <tr>
-      <td><strong>#${o.queueNumber}</strong></td>
-      <td>${esc(o.invoiceNumber)}</td>
-      <td>${esc(o.patientName || '-')}</td>
-      <td class="num">${money(o.totalAmount)}</td>
-      <td><span class="badge ${o.orderStatus === 'ReadyForPickup' ? 'badge-bir' : o.orderStatus === 'Completed' ? 'badge-info' : 'badge-core'}">${esc(o.orderStatus)}</span></td>
-      <td style="white-space:nowrap;">
-        <button class="btn btn-sm" onclick="announceQueue(${o.id})">Call / Ready</button>
-        <button class="btn btn-secondary btn-sm" onclick="setQueueStatus(${o.id}, 'Completed')">Complete</button>
-      </td>
-    </tr>`).join('');
-}
-
-$('queue-refresh-btn').addEventListener('click', loadQueue);
-window.announceQueue = async (id) => {
-  try { await api(`/api/queue/${id}/announce`, { method: 'POST' }); toast('Queue number announced!'); await loadQueue(); }
-  catch (e) { toast(e.message, 'err'); }
-};
-window.setQueueStatus = async (id, status) => {
-  try { await api(`/api/orders/${id}/queue-status`, { method: 'POST', body: JSON.stringify({ status }) }); await loadQueue(); }
-  catch (e) { toast(e.message, 'err'); }
-};
-
 // -------- Reports --------
 async function loadReports() {
   const date = $('rep-date').value;
@@ -562,7 +835,7 @@ $('set-save-btn').addEventListener('click', async () => {
       })
     });
     applyModeUi();
-    await loadRecentOrders();
+    if (state.selectedOrder) renderDeskDetail(state.selectedOrder, true);
     toast('Settings saved.');
   } catch (e) { toast(e.message, 'err'); }
 });

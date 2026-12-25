@@ -32,6 +32,12 @@ public enum PaymentMethod
     EWallet
 }
 
+public enum PaymentStatus
+{
+    Unpaid,
+    Paid
+}
+
 public enum PrinterTransportType
 {
     Disabled,
@@ -157,7 +163,14 @@ public sealed record CheckoutRequest(
     string BuyerAddress = "",
     string BuyerTin = "",
     PaymentMethod PaymentMethod = PaymentMethod.Cash,
-    decimal AmountTendered = 0m);
+    decimal AmountTendered = 0m,
+    bool PayImmediately = false);
+
+public sealed record TenderOrderRequest(
+    PaymentMethod PaymentMethod,
+    decimal AmountTendered,
+    string ManualInvoiceNumber = "",
+    bool CompleteImmediately = false);
 
 public sealed record OrderSummary(
     long Id,
@@ -170,6 +183,7 @@ public sealed record OrderSummary(
     decimal SubtotalAmount,
     decimal DiscountAmount,
     decimal TotalAmount,
+    PaymentStatus PaymentStatus,
     OrderStatus OrderStatus,
     long CashierUserId,
     string CashierUsername,
@@ -209,6 +223,7 @@ public sealed record OrderDetail(
     decimal ZeroRatedSales,
     decimal VatAmount,
     decimal TotalAmount,
+    PaymentStatus PaymentStatus,
     OrderStatus OrderStatus,
     long CashierUserId,
     string CashierUsername,
