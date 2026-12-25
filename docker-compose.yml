@@ -1,0 +1,16 @@
+services:
+  pharmacy-pos:
+    build: .
+    container_name: pharmacy-pos-server
+    ports:
+      - "5050:5050"
+    environment:
+      - PHARMACYPOS_DATA_DIR=/data
+      - PHARMACYPOS_PORT=5050
+      - PHARMACYPOS_DEMO_SEED=true
+    volumes:
+      - pharmacy_pos_data:/data
+    restart: unless-stopped
+
+volumes:
+  pharmacy_pos_data:

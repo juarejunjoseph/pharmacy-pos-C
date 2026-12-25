@@ -1,0 +1,94 @@
+name: Build, Test, Docker & Windows Installer
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test-and-docker:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Restore solution
+        run: dotnet restore PharmacyPOS.sln
+
+      - name: Build solution (Release)
+        run: dotnet build PharmacyPOS.sln --configuration Release --no-restore
+
+      - name: Run unit and integration tests
+        run: dotnet test tests/POS.Tests/POS.Tests.csproj --configuration Release --no-build --verbosity normal
+
+      - name: Verify Docker image build
+        run: docker build -t pharmacy-pos:ci .
+
+  build-windows-installer:
+    needs: test-and-docker
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Publish self-contained Control Server (win-x64)
+        run: |
+          dotnet publish src/POS.ServerApp/POS.ServerApp.csproj `
+            -c Release -r win-x64 --self-contained true `
+            -p:PublishReadyToRun=true `
+            -o publish/win-x64
+
+      - name: Create portable ZIP package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path installer/output | Out-Null
+          Compress-Archive -Path publish/win-x64/* -DestinationPath installer/output/PharmacyPOS-ControlServer-win-x64.zip -Force
+
+      - name: Ensure Inno Setup is installed
+        shell: pwsh
+        run: |
+          if (-not (Get-Command iscc -ErrorAction SilentlyContinue)) {
+            if (-not (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe")) {
+              choco install innosetup -y --no-progress
+            }
+          }
+
+      - name: Build PharmacyPOS-Setup.exe installer
+        shell: pwsh
+        run: |
+          $iscc = Get-Command iscc -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source
+          if (-not $iscc) { $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" }
+          & $iscc installer\PharmacyPOS.iss
+
+      - name: Upload Windows Installer & Portable ZIP artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: PharmacyPOS-Windows-ControlServer
+          path: |
+            installer/output/PharmacyPOS-Setup.exe
+            installer/output/PharmacyPOS-ControlServer-win-x64.zip
+
+      - name: Create GitHub Release (on v* tag)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            installer/output/PharmacyPOS-Setup.exe
+            installer/output/PharmacyPOS-ControlServer-win-x64.zip
+          generate_release_notes: true

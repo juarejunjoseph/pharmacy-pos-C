@@ -1,0 +1,520 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PharmacyPOS — Control Server Web POS</title>
+  <link rel="stylesheet" href="/css/app.css" />
+</head>
+<body>
+  <!-- First-Run Setup Screen -->
+  <div id="setup-screen" class="auth-screen hidden">
+    <div class="auth-card">
+      <h1>PharmacyPOS First-Run Setup</h1>
+      <p>Create the initial <strong>admin</strong> password (minimum 12 characters). Demo stock (Paracetamol 500mg — 500 tablets) will be loaded if the catalog is empty.</p>
+      <div id="setup-error" class="alert alert-err hidden"></div>
+      <div class="field">
+        <label for="setup-pass">Admin Password</label>
+        <input type="password" id="setup-pass" placeholder="At least 12 characters" />
+      </div>
+      <div class="field">
+        <label for="setup-confirm">Confirm Password</label>
+        <input type="password" id="setup-confirm" placeholder="Repeat password" />
+      </div>
+      <button id="setup-btn" class="btn btn-lg">Initialize Database</button>
+    </div>
+  </div>
+
+  <!-- Sign-In Screen -->
+  <div id="login-screen" class="auth-screen hidden">
+    <div class="auth-card">
+      <h1 id="login-store-name">PharmacyPOS</h1>
+      <p>Sign in to access POS checkout, FEFO batch inventory, queue management, and reports.</p>
+      <div id="login-error" class="alert alert-err hidden"></div>
+      <div class="field">
+        <label for="login-user">Username</label>
+        <input type="text" id="login-user" value="admin" autocomplete="username" />
+      </div>
+      <div class="field">
+        <label for="login-pass">Password</label>
+        <input type="password" id="login-pass" autocomplete="current-password" />
+      </div>
+      <button id="login-btn" class="btn btn-lg">Sign In</button>
+    </div>
+  </div>
+
+  <!-- Main App Shell -->
+  <div id="app-shell" class="hidden">
+    <header class="topbar">
+      <div class="brand">
+        <span id="header-store-name">PharmacyPOS</span>
+        <span id="mode-badge" class="badge badge-core">CORE MODE (Manual BIR Booklet)</span>
+      </div>
+      <div style="display:flex;align-items:center;gap:10px;">
+        <a href="/queue" target="_blank" class="btn btn-secondary btn-sm">Queue TV Board</a>
+        <span id="header-user" style="font-size:12.5px;color:#cbd5e1;"></span>
+        <button id="logout-btn" class="btn btn-danger btn-sm">Sign Out</button>
+      </div>
+    </header>
+
+    <nav class="nav-tabs" id="nav-tabs">
+      <button class="nav-tab active" data-tab="pos">Cashier POS</button>
+      <button class="nav-tab" data-tab="inventory">Inventory &amp; Batches</button>
+      <button class="nav-tab" data-tab="queue">Queue</button>
+      <button class="nav-tab" data-tab="reports">Reports &amp; Audit</button>
+      <button class="nav-tab" data-tab="settings" id="tab-btn-settings">Settings &amp; Users</button>
+    </nav>
+
+    <main class="container">
+      <!-- TAB: CASHIER POS -->
+      <section id="tab-pos">
+        <div id="core-mode-banner" class="alert alert-warn">
+          <strong>Core Mode Active:</strong> Official thermal sales invoice printing is locked until BIR Accreditation &amp; PTU are approved. Use your handwritten BIR Sales Invoice booklet and optionally record the booklet SI# below.
+        </div>
+
+        <div class="grid-2">
+          <div>
+            <div class="card">
+              <h2>Scan Barcode or Search Medicine</h2>
+              <div class="row">
+                <div>
+                  <label for="pos-barcode">Barcode Scan (Enter to add)</label>
+                  <input type="text" id="pos-barcode" placeholder="e.g. DEMO-PARA-500" />
+                </div>
+                <div>
+                  <label for="pos-search">Search Medicine</label>
+                  <input type="text" id="pos-search" placeholder="Generic, brand, or strength..." />
+                </div>
+                <div class="shrink">
+                  <button id="pos-search-btn" class="btn">Search</button>
+                </div>
+              </div>
+              <div class="table-wrap" style="margin-top:10px;max-height:240px;">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Medicine</th>
+                      <th>Barcode</th>
+                      <th class="num">Price/Unit</th>
+                      <th class="num">Stock</th>
+                      <th>Exp</th>
+                      <th>Add</th>
+                    </tr>
+                  </thead>
+                  <tbody id="pos-med-results"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="card">
+              <h2>Recent Orders</h2>
+              <div class="table-wrap" style="max-height:250px;">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Ref / SI#</th>
+                      <th>Manual SI#</th>
+                      <th>Q#</th>
+                      <th>Discount</th>
+                      <th class="num">Total</th>
+                      <th>Status</th>
+                      <th>Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody id="pos-recent-orders"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <div>
+            <div class="card">
+              <h2>Current Order Cart</h2>
+              <div class="table-wrap" style="max-height:200px;">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Item</th>
+                      <th>Qty</th>
+                      <th>Unit</th>
+                      <th class="num">Line</th>
+                      <th></th>
+                    </tr>
+                  </thead>
+                  <tbody id="pos-cart-body"></tbody>
+                </table>
+              </div>
+
+              <div class="row" style="margin-top:10px;">
+                <div>
+                  <label for="pos-discount-type">Discount Type</label>
+                  <select id="pos-discount-type">
+                    <option value="None">None (Regular)</option>
+                    <option value="SeniorCitizen">Senior Citizen (VAT-Ex + 20%)</option>
+                    <option value="PWD">PWD (VAT-Ex + 20%)</option>
+                    <option value="SoloParent">Solo Parent (VAT-Ex + 10%)</option>
+                    <option value="NAAC">NAAC Athlete/Coach (20%)</option>
+                    <option value="Promo">Promo Discount</option>
+                  </select>
+                </div>
+                <div id="pos-promo-wrap" class="hidden">
+                  <label for="pos-promo-amount">Promo Amount (PHP)</label>
+                  <input type="number" id="pos-promo-amount" step="0.01" min="0" value="0" />
+                </div>
+              </div>
+
+              <div id="pos-discount-id-wrap" class="row hidden">
+                <div>
+                  <label for="pos-discount-id">OSCA / PWD / ID Number</label>
+                  <input type="text" id="pos-discount-id" placeholder="ID Number" />
+                </div>
+                <div>
+                  <label for="pos-discount-holder">ID Holder Name</label>
+                  <input type="text" id="pos-discount-holder" placeholder="Full Name" />
+                </div>
+              </div>
+
+              <div class="row">
+                <div id="pos-manual-inv-wrap">
+                  <label for="pos-manual-inv">Manual BIR Booklet SI# (optional)</label>
+                  <input type="text" id="pos-manual-inv" placeholder="e.g. 001234" />
+                </div>
+                <div>
+                  <label for="pos-patient">Patient Name</label>
+                  <input type="text" id="pos-patient" placeholder="Optional" />
+                </div>
+              </div>
+
+              <div class="row">
+                <div>
+                  <label for="pos-doctor">Doctor Name (Rx)</label>
+                  <input type="text" id="pos-doctor" placeholder="Optional" />
+                </div>
+                <div>
+                  <label for="pos-doctor-lic">PRC License #</label>
+                  <input type="text" id="pos-doctor-lic" placeholder="Optional" />
+                </div>
+              </div>
+
+              <div class="totals-box">
+                <div class="totals-row"><span>Gross Subtotal</span><span id="tot-gross">PHP 0.00</span></div>
+                <div class="totals-row"><span>Less Discount</span><span id="tot-disc">PHP 0.00</span></div>
+                <div class="totals-row"><span>VATable Sales</span><span id="tot-vatable">PHP 0.00</span></div>
+                <div class="totals-row"><span>VAT-Exempt Sales</span><span id="tot-vatex">PHP 0.00</span></div>
+                <div class="totals-row"><span>12% VAT</span><span id="tot-vat">PHP 0.00</span></div>
+                <div class="totals-row grand"><span>TOTAL DUE</span><span id="tot-net">PHP 0.00</span></div>
+              </div>
+
+              <div class="row">
+                <div>
+                  <label for="pos-pay-method">Payment Method</label>
+                  <select id="pos-pay-method">
+                    <option value="Cash">Cash</option>
+                    <option value="Card">Card</option>
+                    <option value="EWallet">E-Wallet (GCash / Maya)</option>
+                  </select>
+                </div>
+                <div>
+                  <label for="pos-tendered">Amount Tendered (PHP)</label>
+                  <input type="number" id="pos-tendered" step="0.01" min="0" value="0" />
+                </div>
+                <div>
+                  <label>Change</label>
+                  <input type="text" id="pos-change" readonly value="PHP 0.00" />
+                </div>
+              </div>
+
+              <button id="pos-checkout-btn" class="btn btn-lg" style="margin-top:10px;">Complete Sale &amp; Deduct FEFO Stock</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB: INVENTORY & BATCHES -->
+      <section id="tab-inventory" class="hidden">
+        <div class="grid-even">
+          <div class="card">
+            <h2>Add Medicine to Catalog</h2>
+            <div class="row">
+              <div><label>Barcode</label><input id="med-barcode" placeholder="Optional barcode" /></div>
+              <div><label>Generic Name *</label><input id="med-generic" placeholder="e.g. Amoxicillin" /></div>
+            </div>
+            <div class="row">
+              <div><label>Brand Name *</label><input id="med-brand" placeholder="e.g. Amoxil" /></div>
+              <div><label>Strength *</label><input id="med-strength" placeholder="e.g. 500mg" /></div>
+              <div>
+                <label>Dosage Form</label>
+                <select id="med-dosage">
+                  <option value="Tablet">Tablet</option>
+                  <option value="Capsule">Capsule</option>
+                  <option value="Syrup">Syrup</option>
+                  <option value="Vial">Vial</option>
+                </select>
+              </div>
+            </div>
+            <div class="row">
+              <div><label>Base Unit *</label><input id="med-base-unit" value="Tablet" /></div>
+              <div><label>Pack Unit *</label><input id="med-pack-unit" value="Box" /></div>
+              <div><label>Units / Pack *</label><input type="number" id="med-units-pack" value="100" min="1" /></div>
+            </div>
+            <div class="row">
+              <div><label>Selling Price / Base Unit *</label><input type="number" id="med-price" step="0.01" min="0" value="5.00" /></div>
+              <div><label>Reorder Level (base)</label><input type="number" id="med-reorder" min="0" value="50" /></div>
+            </div>
+            <div class="row" style="margin-bottom:10px;">
+              <label style="display:flex;align-items:center;gap:6px;"><input type="checkbox" id="med-rx" style="width:auto;" /> Prescription Required</label>
+              <label style="display:flex;align-items:center;gap:6px;"><input type="checkbox" id="med-vatex" style="width:auto;" /> VAT-Exempt Medicine</label>
+            </div>
+            <button id="med-create-btn" class="btn">Save Medicine</button>
+          </div>
+
+          <div class="card">
+            <h2>Receive Goods (GRN Batch Entry)</h2>
+            <div class="row">
+              <div><label>Medicine</label><select id="grn-med-id"></select></div>
+              <div><label>GRN Reference #</label><input id="grn-number" placeholder="GRN-2026-001" /></div>
+            </div>
+            <div class="row">
+              <div><label>Batch / Lot #</label><input id="grn-batch" placeholder="LOT-2026-A1" /></div>
+              <div><label>Expiry Date</label><input type="date" id="grn-expiry" /></div>
+              <div><label>Shelf Location</label><input id="grn-shelf" value="A1" /></div>
+            </div>
+            <div class="row">
+              <div><label>Pack Count</label><input type="number" id="grn-packs" min="1" value="1" /></div>
+              <div><label>Units / Pack</label><input type="number" id="grn-units" min="1" value="100" /></div>
+              <div><label>Cost Price / Base Unit</label><input type="number" id="grn-cost" step="0.01" min="0" value="1.00" /></div>
+            </div>
+            <button id="grn-save-btn" class="btn">Receive Stock Batch</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>Medicine Inventory List</h2>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>ID</th><th>Medicine</th><th>Barcode</th><th>Form</th><th class="num">Price</th><th class="num">Stock</th><th>Earliest Exp</th><th>Flags</th><th>Batches</th>
+                </tr>
+              </thead>
+              <tbody id="inv-med-list"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="grid-even">
+          <div class="card">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+              <h2 style="margin:0;">Expiry Alerts</h2>
+              <select id="exp-horizon" style="width:auto;">
+                <option value="30">30 Days</option>
+                <option value="60">60 Days</option>
+                <option value="90" selected>90 Days</option>
+              </select>
+            </div>
+            <div class="table-wrap" style="max-height:220px;">
+              <table>
+                <thead><tr><th>Medicine</th><th>Batch</th><th>Expiry</th><th class="num">Qty</th><th class="num">Days</th></tr></thead>
+                <tbody id="inv-expiry-list"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card">
+            <h2>Quarantine Batch</h2>
+            <div class="row">
+              <div><label>Batch Number</label><input id="q-batch" placeholder="e.g. DEMO-LOT-001" /></div>
+              <div><label>Reason</label><input id="q-reason" placeholder="Damaged / recalled" /></div>
+              <div class="shrink"><button id="q-btn" class="btn btn-danger">Quarantine</button></div>
+            </div>
+            <h3 style="margin-top:16px;">Selected Medicine Batches</h3>
+            <div class="table-wrap" style="max-height:150px;">
+              <table>
+                <thead><tr><th>ID</th><th>Batch</th><th>Expiry</th><th class="num">Rem</th><th>Status</th></tr></thead>
+                <tbody id="inv-batch-detail"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB: QUEUE -->
+      <section id="tab-queue" class="hidden">
+        <div class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+            <h2 style="margin:0;">Dispensing Queue Management</h2>
+            <div style="display:flex;gap:8px;">
+              <button id="queue-refresh-btn" class="btn btn-secondary btn-sm">Refresh</button>
+              <a href="/queue" target="_blank" class="btn btn-sm">Open Customer TV Board</a>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>Queue #</th><th>Ref / SI#</th><th>Patient</th><th class="num">Total</th><th>Status</th><th>Actions</th></tr>
+              </thead>
+              <tbody id="queue-list-body"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB: REPORTS & AUDIT -->
+      <section id="tab-reports" class="hidden">
+        <div class="row" style="margin-bottom:12px;">
+          <div style="max-width:220px;">
+            <label for="rep-date">Report Date</label>
+            <input type="date" id="rep-date" />
+          </div>
+          <div class="shrink"><button id="rep-load-btn" class="btn">Load Daily Summary</button></div>
+        </div>
+
+        <div class="grid-4" style="margin-bottom:14px;">
+          <div class="kpi"><div class="label">Transactions</div><div class="val" id="kpi-tx">0</div></div>
+          <div class="kpi"><div class="label">Gross Sales</div><div class="val" id="kpi-gross">PHP 0.00</div></div>
+          <div class="kpi"><div class="label">Discounts</div><div class="val" id="kpi-disc">PHP 0.00</div></div>
+          <div class="kpi"><div class="label">Net Sales</div><div class="val" id="kpi-net">PHP 0.00</div></div>
+        </div>
+
+        <!-- Hidden BIR RMO 24-2023 Panel (visible only when BirPosModeEnabled == true) -->
+        <div id="bir-reports-panel" class="card hidden">
+          <h2>BIR RMO 24-2023 Compliance Reports</h2>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+            <button id="bir-xread-btn" class="btn">Generate X-Reading (Shift)</button>
+            <button id="bir-zread-btn" class="btn btn-danger">Generate Z-Reading (End of Day)</button>
+            <button id="bir-ejournal-btn" class="btn btn-secondary">Download Daily e-Journal (.txt)</button>
+          </div>
+          <pre id="bir-reading-output" class="mono hidden"></pre>
+        </div>
+
+        <div class="grid-even">
+          <div class="card">
+            <h2>Statutory Discount Report (SC / PWD / Solo / NAAC)</h2>
+            <div class="table-wrap" style="max-height:260px;">
+              <table>
+                <thead><tr><th>SI#</th><th>Manual SI#</th><th>Type</th><th class="num">Discount</th><th class="num">Net</th></tr></thead>
+                <tbody id="rep-discount-body"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card">
+            <h2>Append-Only Audit Log</h2>
+            <div class="table-wrap" style="max-height:260px;">
+              <table>
+                <thead><tr><th>Time</th><th>User</th><th>Action</th><th>Details</th></tr></thead>
+                <tbody id="rep-audit-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB: SETTINGS & USERS -->
+      <section id="tab-settings" class="hidden">
+        <div class="grid-even">
+          <div class="card">
+            <h2>Store &amp; Printer Settings</h2>
+            <div class="field"><label>Store Name</label><input id="set-store-name" /></div>
+            <div class="field"><label>Address</label><input id="set-store-addr" /></div>
+            <div class="row">
+              <div><label>TIN</label><input id="set-store-tin" placeholder="000-000-000" /></div>
+              <div><label>Branch Code</label><input id="set-store-branch" value="00000" /></div>
+              <div><label>Phone</label><input id="set-store-phone" /></div>
+            </div>
+            <div class="row">
+              <label style="display:flex;align-items:center;gap:6px;"><input type="checkbox" id="set-vat-reg" style="width:auto;" /> VAT Registered (12%)</label>
+              <div><label>VAT Rate</label><input type="number" id="set-vat-rate" step="0.01" value="0.12" /></div>
+            </div>
+
+            <h3 style="margin-top:14px;">Printer Module (No Crystal Reports)</h3>
+            <div class="row">
+              <div>
+                <label>Transport</label>
+                <select id="set-printer-transport">
+                  <option value="Disabled">Disabled (Recommended before BIR PTU)</option>
+                  <option value="NetworkTcp">80mm ESC/POS over LAN (TCP 9100)</option>
+                  <option value="WindowsSpooler">Windows Raw Spooler (USB Printer Name)</option>
+                  <option value="SerialPort">Serial / Virtual COM Port</option>
+                  <option value="DotMatrixEscP">Dot-Matrix ESC/P (Loose-Leaf PTU)</option>
+                  <option value="FileDebug">File Debug Spool (Test on Mac/Docker)</option>
+                </select>
+              </div>
+              <div><label>Printer IP / Name / COM</label><input id="set-printer-target" placeholder="e.g. 192.168.1.200 or POS-80" /></div>
+            </div>
+            <div class="row">
+              <div><label>TCP Port</label><input type="number" id="set-printer-port" value="9100" /></div>
+              <div><label>Paper Width (chars)</label><input type="number" id="set-printer-width" value="48" min="32" max="80" /></div>
+              <label style="display:flex;align-items:center;gap:6px;"><input type="checkbox" id="set-drawer" style="width:auto;" /> Open Cash Drawer</label>
+            </div>
+
+            <!-- Collapsed / Hidden BIR RMO 24-2023 Configuration -->
+            <details style="margin-top:14px;border:1px solid #fcd34d;background:#fffbeb;padding:10px;border-radius:8px;">
+              <summary>Compliance / BIR RMO 24-2023 Mode (Hidden until PTU Approved)</summary>
+              <div class="alert alert-warn" style="margin-top:8px;">
+                <strong>BIR WARNING:</strong> Do NOT enable official thermal Sales Invoice printing until your pharmacy receives its BIR Software Accreditation &amp; Final Permit to Use (PTU). Unauthorized POS receipt printing carries penalties starting at PHP 25,000 per machine.
+              </div>
+              <label style="display:flex;align-items:center;gap:8px;margin-bottom:10px;font-weight:700;color:#92400e;">
+                <input type="checkbox" id="set-bir-enabled" style="width:auto;" />
+                Enable BIR POS Mode (Unlocks SI#, Grand Total, X/Z-Reading, e-Journal &amp; Thermal Print)
+              </label>
+              <div class="row">
+                <div><label>MIN Number</label><input id="set-bir-min" /></div>
+                <div><label>PTU Number</label><input id="set-bir-ptu" /></div>
+                <div><label>PTU Date Issued</label><input id="set-bir-ptu-date" placeholder="YYYY-MM-DD" /></div>
+              </div>
+              <div class="row">
+                <div><label>Machine Serial #</label><input id="set-bir-serial" /></div>
+                <div><label>Accreditation #</label><input id="set-bir-accred" /></div>
+                <div><label>Accred Date</label><input id="set-bir-accred-date" placeholder="YYYY-MM-DD" /></div>
+              </div>
+              <div class="row">
+                <div><label>Developer / Pseudo-Supplier Name</label><input id="set-bir-dev-name" /></div>
+                <div><label>Developer TIN</label><input id="set-bir-dev-tin" /></div>
+              </div>
+              <div class="field"><label>Developer Address</label><input id="set-bir-dev-addr" /></div>
+              <div class="row" style="font-size:12px;color:#64748b;">
+                <div>Last SI Seq: <strong id="bir-last-seq">0</strong></div>
+                <div>Grand Total: <strong id="bir-grand-total">PHP 0.00</strong></div>
+                <div>Reset Counter: <strong id="bir-reset-ctr">0</strong></div>
+              </div>
+            </details>
+
+            <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px;">
+              <button id="set-save-btn" class="btn">Save Settings</button>
+              <button id="set-test-print-btn" class="btn btn-secondary">Send Test Print Slip</button>
+              <button id="set-backup-btn" class="btn btn-secondary">Backup Database Now</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <h2>User Accounts</h2>
+            <div class="row">
+              <div><label>Username</label><input id="usr-name" placeholder="cashier1" /></div>
+              <div><label>Password (8+ chars)</label><input type="password" id="usr-pass" /></div>
+              <div>
+                <label>Role</label>
+                <select id="usr-role">
+                  <option value="Cashier">Cashier</option>
+                  <option value="Pharmacist">Pharmacist</option>
+                  <option value="Admin">Admin</option>
+                </select>
+              </div>
+              <div class="shrink"><button id="usr-create-btn" class="btn">Add User</button></div>
+            </div>
+            <div class="table-wrap" style="margin-top:12px;">
+              <table>
+                <thead><tr><th>ID</th><th>Username</th><th>Role</th><th>Status</th><th>Action</th></tr></thead>
+                <tbody id="usr-list-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="/js/app.js"></script>
+</body>
+</html>

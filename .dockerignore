@@ -1,0 +1,13 @@
+.git
+.gitignore
+.github
+**/bin
+**/obj
+publish
+installer
+print-spool
+*.db
+*.db-wal
+*.db-shm
+.DS_Store
+README.md

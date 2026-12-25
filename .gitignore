@@ -1,0 +1,12 @@
+.DS_Store
+.local/
+bin/
+obj/
+.vs/
+*.user
+*.db
+*.db-wal
+*.db-shm
+publish/
+installer/output/
+print-spool/
