@@ -292,3 +292,93 @@ pre.mono {
 .badge-unpaid { background: var(--amber-soft); color: var(--amber); }
 .badge-paid { background: var(--green-soft); color: var(--green); }
 
+/* Classic supermarket POS Function-Key Bar (F1-F12) */
+#app-shell { padding-bottom: 76px; }
+.fkey-bar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 500;
+  background: #0f172a;
+  border-top: 2px solid var(--teal);
+  padding: 6px 8px;
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: 5px;
+  box-shadow: 0 -4px 16px rgba(15, 23, 42, 0.25);
+}
+@media (max-width: 1100px) {
+  #app-shell { padding-bottom: 124px; }
+  .fkey-bar { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+}
+@media (max-width: 640px) {
+  #app-shell { padding-bottom: 170px; }
+  .fkey-bar { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+.fkey-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  background: #1e293b;
+  color: #f8fafc;
+  border: 1px solid #334155;
+  border-radius: 6px;
+  padding: 5px 4px;
+  cursor: pointer;
+  min-height: 48px;
+  transition: background 0.1s, border-color 0.1s, transform 0.06s;
+}
+.fkey-btn:hover { background: #0f766e; border-color: #2dd4bf; }
+.fkey-btn:active { transform: translateY(1px); }
+.fkey-btn.primary { background: #14532d; border-color: #4ade80; }
+.fkey-btn.primary:hover { background: #166534; }
+.fkey-btn.danger { background: #450a0a; border-color: #f87171; }
+.fkey-btn.danger:hover { background: #7f1d1d; }
+.fkey-btn.disabled { opacity: 0.35; cursor: not-allowed; }
+.fkey-cap {
+  font-size: 10.5px;
+  font-weight: 800;
+  color: #fcd34d;
+  letter-spacing: 0.4px;
+}
+.fkey-lbl {
+  font-size: 10px;
+  font-weight: 600;
+  text-align: center;
+  line-height: 1.15;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+.cart-row { cursor: pointer; }
+.cart-row.selected { background: #ccfbf1; outline: 2px solid var(--teal); outline-offset: -2px; }
+.shortcut-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 14px;
+}
+@media (max-width: 720px) {
+  .shortcut-grid { grid-template-columns: 1fr; }
+}
+.shortcut-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.shortcut-keycap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 42px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: #0f172a;
+  color: #fcd34d;
+  font-weight: 800;
+  font-size: 12px;
+}
+

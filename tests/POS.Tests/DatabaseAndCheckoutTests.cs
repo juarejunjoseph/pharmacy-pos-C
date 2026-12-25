@@ -99,6 +99,20 @@ public sealed class DatabaseAndCheckoutTests : IDisposable
         Assert.False(settings.BirPosModeEnabled);
         Assert.Equal(0, settings.BirLastInvoiceSequence);
         Assert.Equal(0m, settings.BirAccumulatingGrandTotal);
+        Assert.NotNull(settings.ShortcutKeys);
+        Assert.Equal(12, settings.ShortcutKeys!.Count);
+        Assert.Equal("FocusBarcode", settings.ShortcutKeys["F1"]);
+        Assert.Equal("SubmitOrComplete", settings.ShortcutKeys["F12"]);
+
+        // Admin remaps shortcuts; invalid action falls back safely to default
+        var customMap = new Dictionary<string, string>(settings.ShortcutKeys)
+        {
+            ["F2"] = "ChangeQty",
+            ["F3"] = "INVALID_ACTION"
+        };
+        var saved = await new SettingsService(_connStr).SaveSettingsAsync(settings with { ShortcutKeys = customMap }, admin.Id);
+        Assert.Equal("ChangeQty", saved.ShortcutKeys!["F2"]);
+        Assert.Equal("ChangeQty", saved.ShortcutKeys!["F3"]); // invalid fell back to default F3=ChangeQty
     }
 
     [Fact]

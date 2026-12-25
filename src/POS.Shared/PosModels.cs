@@ -266,7 +266,74 @@ public sealed record AppConfigSettings(
     int PrinterSerialBaud = 9600,
     int PrinterPaperWidthChars = 48,
     bool OpenCashDrawerOnPrint = false,
-    int ServerPort = 5050);
+    int ServerPort = 5050,
+    IReadOnlyDictionary<string, string>? ShortcutKeys = null);
+
+public static class PosShortcutDefaults
+{
+    public static readonly string[] ValidKeys =
+        ["F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12"];
+
+    public static readonly string[] ValidActions =
+    [
+        "FocusBarcode",
+        "FocusSearch",
+        "ChangeQty",
+        "ToggleUnit",
+        "CycleDiscount",
+        "HoldCart",
+        "RecallCart",
+        "RemoveCartItem",
+        "FocusPatientRx",
+        "ClearCart",
+        "TenderCash",
+        "TenderNonCash",
+        "SubmitOrComplete",
+        "CallQueue",
+        "VoidOrder",
+        "MarkCompleted",
+        "Disabled"
+    ];
+
+    private static readonly HashSet<string> ValidActionSet = new(ValidActions, StringComparer.Ordinal);
+
+    public static Dictionary<string, string> CreateDefault() => new(StringComparer.Ordinal)
+    {
+        ["F1"] = "FocusBarcode",
+        ["F2"] = "FocusSearch",
+        ["F3"] = "ChangeQty",
+        ["F4"] = "ToggleUnit",
+        ["F5"] = "CycleDiscount",
+        ["F6"] = "HoldCart",
+        ["F7"] = "RecallCart",
+        ["F8"] = "RemoveCartItem",
+        ["F9"] = "FocusPatientRx",
+        ["F10"] = "ClearCart",
+        ["F11"] = "TenderCash",
+        ["F12"] = "SubmitOrComplete"
+    };
+
+    public static Dictionary<string, string> Normalize(IReadOnlyDictionary<string, string>? input)
+    {
+        var result = CreateDefault();
+        if (input is null)
+        {
+            return result;
+        }
+
+        foreach (var key in ValidKeys)
+        {
+            if (input.TryGetValue(key, out var action) &&
+                !string.IsNullOrWhiteSpace(action) &&
+                ValidActionSet.Contains(action.Trim()))
+            {
+                result[key] = action.Trim();
+            }
+        }
+
+        return result;
+    }
+}
 
 public sealed record ShiftReadingRecord(
     long Id,

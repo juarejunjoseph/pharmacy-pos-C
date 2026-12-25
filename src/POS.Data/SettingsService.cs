@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json;
 using Microsoft.Data.Sqlite;
 using POS.Shared;
 
@@ -48,6 +49,20 @@ public sealed class SettingsService(string connectionString)
         var transport = Enum.TryParse<PrinterTransportType>(GetStr("PrinterTransport", "Disabled"), true, out var t)
             ? t : PrinterTransportType.Disabled;
 
+        Dictionary<string, string>? parsedShortcuts = null;
+        var shortcutJson = GetStr("ShortcutKeyMapJson");
+        if (!string.IsNullOrWhiteSpace(shortcutJson))
+        {
+            try
+            {
+                parsedShortcuts = JsonSerializer.Deserialize<Dictionary<string, string>>(shortcutJson);
+            }
+            catch (JsonException)
+            {
+                parsedShortcuts = null;
+            }
+        }
+
         return new AppConfigSettings(
             StoreName: GetStr("StoreName", "PharmacyPOS Clinic & Drugstore"),
             StoreAddress: GetStr("StoreAddress"),
@@ -75,7 +90,8 @@ public sealed class SettingsService(string connectionString)
             PrinterSerialBaud: GetInt("PrinterSerialBaud", 9600),
             PrinterPaperWidthChars: Math.Clamp(GetInt("PrinterPaperWidthChars", 48), 32, 80),
             OpenCashDrawerOnPrint: GetBool("OpenCashDrawerOnPrint", false),
-            ServerPort: Math.Clamp(GetInt("ServerPort", 5050), 1024, 65535));
+            ServerPort: Math.Clamp(GetInt("ServerPort", 5050), 1024, 65535),
+            ShortcutKeys: PosShortcutDefaults.Normalize(parsedShortcuts));
     }
 
     public async Task<AppConfigSettings> SaveSettingsAsync(
@@ -91,6 +107,10 @@ public sealed class SettingsService(string connectionString)
             (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
 
         var previous = await LoadAsync(connection, transaction, cancellationToken).ConfigureAwait(false);
+
+        var normalizedShortcuts = PosShortcutDefaults.Normalize(settings.ShortcutKeys);
+        var shortcutsJson = JsonSerializer.Serialize(normalizedShortcuts);
+        var previousShortcutsJson = JsonSerializer.Serialize(PosShortcutDefaults.Normalize(previous.ShortcutKeys));
 
         // NOTE: BirLastInvoiceSequence, BirAccumulatingGrandTotal, and BirResetCounter are
         // intentionally NEVER overwritten by settings save (non-resettable BIR counters).
@@ -119,7 +139,8 @@ public sealed class SettingsService(string connectionString)
             ("PrinterSerialBaud", Math.Clamp(settings.PrinterSerialBaud, 1200, 115200).ToString(CultureInfo.InvariantCulture)),
             ("PrinterPaperWidthChars", Math.Clamp(settings.PrinterPaperWidthChars, 32, 80).ToString(CultureInfo.InvariantCulture)),
             ("OpenCashDrawerOnPrint", settings.OpenCashDrawerOnPrint ? "1" : "0"),
-            ("ServerPort", Math.Clamp(settings.ServerPort, 1024, 65535).ToString(CultureInfo.InvariantCulture))
+            ("ServerPort", Math.Clamp(settings.ServerPort, 1024, 65535).ToString(CultureInfo.InvariantCulture)),
+            ("ShortcutKeyMapJson", shortcutsJson)
         ];
 
         foreach (var (key, value) in entries)
@@ -136,6 +157,11 @@ public sealed class SettingsService(string connectionString)
         if (previous.PrinterTransport != settings.PrinterTransport || previous.PrinterTarget != settings.PrinterTarget.Trim())
         {
             changes.Add($"Printer: {previous.PrinterTransport}({previous.PrinterTarget}) -> {settings.PrinterTransport}({settings.PrinterTarget.Trim()})");
+        }
+
+        if (!string.Equals(previousShortcutsJson, shortcutsJson, StringComparison.Ordinal))
+        {
+            changes.Add("ShortcutKeyMap updated");
         }
 
         var detail = changes.Count > 0

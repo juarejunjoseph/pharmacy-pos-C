@@ -1,5 +1,7 @@
 using System.Globalization;
+using System.Text.Json;
 using Microsoft.Data.Sqlite;
+using POS.Shared;
 
 namespace POS.Data;
 
@@ -496,7 +498,8 @@ public static class DatabaseInitializer
             ("PrinterSerialBaud", "9600"),
             ("PrinterPaperWidthChars", "48"),
             ("OpenCashDrawerOnPrint", "0"),
-            ("ServerPort", "5050")
+            ("ServerPort", "5050"),
+            ("ShortcutKeyMapJson", JsonSerializer.Serialize(PosShortcutDefaults.CreateDefault()))
         ];
 
         foreach (var (key, value) in defaults)

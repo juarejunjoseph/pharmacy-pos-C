@@ -93,7 +93,20 @@ public sealed class WebHostApiTests
             // 8. Printing official thermal invoice in Core Mode is still blocked with 409 Conflict
             Assert.Equal(HttpStatusCode.Conflict, (await adminClient.PostAsync($"/api/orders/{orderId}/print-invoice", null)).StatusCode);
 
-            // 9. Create a second queued order to verify public queue board works
+            // 9. Shortcut keys API: GET returns 12 defaults, Admin can customize, Cashier gets 403
+            var loadedSettings = await adminClient.GetFromJsonAsync<JsonElement>("/api/settings");
+            Assert.Equal("FocusBarcode", loadedSettings.GetProperty("shortcutKeys").GetProperty("F1").GetString());
+            Assert.Equal("SubmitOrComplete", loadedSettings.GetProperty("shortcutKeys").GetProperty("F12").GetString());
+            var updatedPayload = JsonSerializer.Deserialize<Dictionary<string, object>>(loadedSettings.GetRawText())!;
+            updatedPayload["shortcutKeys"] = new Dictionary<string, string> { ["F1"] = "FocusSearch", ["F12"] = "MarkCompleted" };
+            Assert.Equal(HttpStatusCode.Forbidden, (await cashierClient.PutAsJsonAsync("/api/settings", updatedPayload)).StatusCode);
+            var putRes = await adminClient.PutAsJsonAsync("/api/settings", updatedPayload);
+            Assert.Equal(HttpStatusCode.OK, putRes.StatusCode);
+            var savedSettings = await putRes.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.Equal("FocusSearch", savedSettings.GetProperty("shortcutKeys").GetProperty("F1").GetString());
+            Assert.Equal("MarkCompleted", savedSettings.GetProperty("shortcutKeys").GetProperty("F12").GetString());
+
+            // 10. Create a second queued order to verify public queue board works
             var order2Res = await cashierClient.PostAsJsonAsync("/api/orders", new
             {
                 items = new[] { new { medicineId = firstMedId, quantity = 2, isPackUnit = false } }

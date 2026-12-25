@@ -271,7 +271,10 @@
 
           <div>
             <div class="card">
-              <h2>Order Cart</h2>
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+                <h2 style="margin:0;">Order Cart</h2>
+                <span id="pos-held-badge" class="badge badge-info hidden">Held: 0</span>
+              </div>
               <div class="table-wrap" style="max-height:220px;">
                 <table>
                   <thead>
@@ -608,9 +611,25 @@
               </table>
             </div>
           </div>
+
+          <div class="card" style="grid-column: 1 / -1;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
+              <div>
+                <h2 style="margin:0;">Function Key Shortcuts (F1–F12)</h2>
+                <small style="color:#64748b;">Classic supermarket/pharmacy POS shortcuts (SM / Robinsons style). Saved to the database so all LAN terminals share the same layout.</small>
+              </div>
+              <div style="display:flex;gap:8px;">
+                <button type="button" id="set-reset-keys-btn" class="btn btn-secondary btn-sm">Reset to Defaults</button>
+                <button type="button" id="set-save-keys-btn" class="btn btn-sm">Save Shortcuts</button>
+              </div>
+            </div>
+            <div id="shortcut-editor-grid" class="shortcut-grid"></div>
+          </div>
         </div>
       </section>
     </main>
+
+    <div id="fkey-bar" class="fkey-bar hidden" aria-label="Function Key Shortcuts"></div>
   </div>
 
   <div id="toast" class="toast hidden"></div>

@@ -1,8 +1,63 @@
+const FKEY_LIST = ['F1','F2','F3','F4','F5','F6','F7','F8','F9','F10','F11','F12'];
+const HELD_CARTS_KEY = 'pharmacypos_held_carts';
+
+const DEFAULT_SHORTCUTS = {
+  F1: 'FocusBarcode',
+  F2: 'FocusSearch',
+  F3: 'ChangeQty',
+  F4: 'ToggleUnit',
+  F5: 'CycleDiscount',
+  F6: 'HoldCart',
+  F7: 'RecallCart',
+  F8: 'RemoveCartItem',
+  F9: 'FocusPatientRx',
+  F10: 'ClearCart',
+  F11: 'TenderCash',
+  F12: 'SubmitOrComplete'
+};
+
+const SHORTCUT_ACTIONS = [
+  { id: 'FocusBarcode', settings: 'Focus Barcode / Refresh Queue', pos: 'Barcode', desk: 'Refresh Q', cls: '' },
+  { id: 'FocusSearch', settings: 'Item Lookup / Cycle Queue Filter', pos: 'Search', desk: 'Filter Q', cls: '' },
+  { id: 'ChangeQty', settings: 'Change Qty / Focus Manual SI#', pos: 'Qty', desk: 'Manual SI', cls: '' },
+  { id: 'ToggleUnit', settings: 'Toggle Unit (Base/Pack) / Pay Method', pos: 'Unit', desk: 'Pay Type', cls: '' },
+  { id: 'CycleDiscount', settings: 'SC/PWD Discount / Cycle Pay Method', pos: 'SC/PWD', desk: 'Pay Cycle', cls: '' },
+  { id: 'HoldCart', settings: 'Hold Order / Filter Unpaid', pos: 'Hold', desk: 'Unpaid', cls: '' },
+  { id: 'RecallCart', settings: 'Recall Held Order / Active Queue', pos: 'Recall', desk: 'Active Q', cls: '' },
+  { id: 'RemoveCartItem', settings: 'Remove Item / Void Order (Admin)', pos: 'Del Item', desk: 'Void', cls: 'danger' },
+  { id: 'FocusPatientRx', settings: 'Patient & Rx / Manual SI#', pos: 'Patient/Rx', desk: 'Manual SI', cls: '' },
+  { id: 'ClearCart', settings: 'New/Clear Order / Call Queue #', pos: 'Clear', desk: 'Call Q#', cls: '' },
+  { id: 'TenderCash', settings: 'Cash Tender / Focus Amount', pos: 'Queue Tip', desk: 'Cash', cls: 'primary' },
+  { id: 'TenderNonCash', settings: 'Card / E-Wallet Tender (Desk)', pos: 'Queue Tip', desk: 'Card/EW', cls: '' },
+  { id: 'SubmitOrComplete', settings: 'Send to Queue / Accept & Complete', pos: 'Send Q', desk: 'Complete', cls: 'primary' },
+  { id: 'CallQueue', settings: 'Call Queue # (Desk)', pos: 'Call Q#', desk: 'Call Q#', cls: '' },
+  { id: 'VoidOrder', settings: 'Void Order (Admin Desk)', pos: 'Del Item', desk: 'Void', cls: 'danger' },
+  { id: 'MarkCompleted', settings: 'Mark Order Completed (Desk)', pos: 'Send Q', desk: 'Mark Done', cls: 'primary' },
+  { id: 'Disabled', settings: 'Disabled (None)', pos: '-', desk: '-', cls: 'disabled' }
+];
+
+function loadHeldCarts() {
+  try { return JSON.parse(sessionStorage.getItem(HELD_CARTS_KEY) || '[]'); }
+  catch { return []; }
+}
+
+function saveHeldCarts(list) {
+  state.heldCarts = list;
+  try { sessionStorage.setItem(HELD_CARTS_KEY, JSON.stringify(list)); } catch { /* ignore */ }
+  const badge = $('pos-held-badge');
+  if (badge) {
+    badge.textContent = `Held: ${list.length}`;
+    badge.classList.toggle('hidden', list.length === 0);
+  }
+}
+
 let state = {
   user: null,
   settings: null,
   medicines: [],
   cart: [],
+  selectedCartIndex: -1,
+  heldCarts: loadHeldCarts(),
   activeTab: 'pos',
   deskFilter: 'active',
   deskOrders: [],
@@ -128,6 +183,7 @@ async function switchTab(tab) {
   if (tab === 'inventory') await loadInventory();
   if (tab === 'reports') await loadReports();
   if (tab === 'settings') { await loadSettings(); await loadUsers(); }
+  renderFunctionKeyBar();
 }
 
 function startDeskPolling() {
@@ -188,6 +244,356 @@ async function loadSettings() {
   $('bir-last-seq').textContent = s.birLastInvoiceSequence || 0;
   $('bir-grand-total').textContent = money(s.birAccumulatingGrandTotal || 0);
   $('bir-reset-ctr').textContent = s.birResetCounter || 0;
+  renderShortcutEditor();
+  renderFunctionKeyBar();
+  saveHeldCarts(state.heldCarts);
+}
+
+function getKeyMap() {
+  return { ...DEFAULT_SHORTCUTS, ...((state.settings && state.settings.shortcutKeys) || {}) };
+}
+
+function renderShortcutEditor() {
+  const grid = $('shortcut-editor-grid');
+  if (!grid) return;
+  const map = getKeyMap();
+  grid.innerHTML = FKEY_LIST.map((key) => {
+    const selected = map[key] || DEFAULT_SHORTCUTS[key];
+    const opts = SHORTCUT_ACTIONS.map((a) =>
+      `<option value="${a.id}" ${a.id === selected ? 'selected' : ''}>${esc(a.settings)}</option>`
+    ).join('');
+    return `
+      <div class="shortcut-item">
+        <span class="shortcut-keycap">${key}</span>
+        <select data-fkey="${key}">${opts}</select>
+      </div>`;
+  }).join('');
+}
+
+function readShortcutEditorValues() {
+  const map = {};
+  FKEY_LIST.forEach((key) => {
+    const el = document.querySelector(`#shortcut-editor-grid select[data-fkey="${key}"]`);
+    map[key] = el ? el.value : DEFAULT_SHORTCUTS[key];
+  });
+  return map;
+}
+
+function renderFunctionKeyBar() {
+  const bar = $('fkey-bar');
+  if (!bar) return;
+  const show = state.user && (state.activeTab === 'pos' || state.activeTab === 'desk');
+  bar.classList.toggle('hidden', !show);
+  if (!show) return;
+
+  const map = getKeyMap();
+  const isDesk = state.activeTab === 'desk';
+  bar.innerHTML = FKEY_LIST.map((key) => {
+    const actionId = map[key] || 'Disabled';
+    const meta = SHORTCUT_ACTIONS.find((a) => a.id === actionId) || SHORTCUT_ACTIONS[SHORTCUT_ACTIONS.length - 1];
+    const label = isDesk ? meta.desk : meta.pos;
+    return `
+      <button type="button" class="fkey-btn ${meta.cls}" data-action="${actionId}" title="${key}: ${esc(meta.settings)}">
+        <span class="fkey-cap">${key}</span>
+        <span class="fkey-lbl">${esc(label)}</span>
+      </button>`;
+  }).join('');
+}
+
+$('fkey-bar').addEventListener('click', (e) => {
+  const btn = e.target.closest('.fkey-btn');
+  if (!btn) return;
+  executeShortcutAction(btn.dataset.action);
+});
+
+window.addEventListener('keydown', (e) => {
+  if (!state.user || (state.activeTab !== 'pos' && state.activeTab !== 'desk')) return;
+  if (/^F([1-9]|1[0-2])$/.test(e.key)) {
+    e.preventDefault();
+    e.stopPropagation();
+    const actionId = getKeyMap()[e.key];
+    executeShortcutAction(actionId);
+    return;
+  }
+
+  const tag = (document.activeElement && document.activeElement.tagName) || '';
+  const inInput = ['INPUT', 'SELECT', 'TEXTAREA'].includes(tag);
+
+  if (e.key === 'Escape') {
+    if (inInput) document.activeElement.blur();
+    if (state.activeTab === 'pos') {
+      const bc = $('pos-barcode');
+      if (bc) { bc.focus(); bc.select(); }
+    }
+    return;
+  }
+
+  if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && !inInput) {
+    const dir = e.key === 'ArrowDown' ? 1 : -1;
+    if (state.activeTab === 'pos' && state.cart.length > 0) {
+      e.preventDefault();
+      let idx = state.selectedCartIndex;
+      if (idx < 0) idx = 0;
+      else idx = Math.max(0, Math.min(state.cart.length - 1, idx + dir));
+      state.selectedCartIndex = idx;
+      renderCart();
+    } else if (state.activeTab === 'desk') {
+      const rows = getFilteredDeskOrders();
+      if (rows.length === 0) return;
+      e.preventDefault();
+      const curIdx = rows.findIndex((o) => o.id === state.selectedOrder?.id);
+      const nextIdx = curIdx < 0 ? 0 : Math.max(0, Math.min(rows.length - 1, curIdx + dir));
+      selectDeskOrder(rows[nextIdx].id);
+    }
+  }
+}, true);
+
+function getActiveCartIndex() {
+  if (state.cart.length === 0) return -1;
+  if (state.selectedCartIndex >= 0 && state.selectedCartIndex < state.cart.length) return state.selectedCartIndex;
+  return state.cart.length - 1;
+}
+
+async function executeShortcutAction(actionId) {
+  if (!actionId || actionId === 'Disabled') return;
+  const isDesk = state.activeTab === 'desk';
+
+  if (isDesk) {
+    switch (actionId) {
+      case 'FocusBarcode': {
+        await loadDeskQueue(false);
+        const rows = getFilteredDeskOrders();
+        if (rows.length > 0 && !state.selectedOrder) await selectDeskOrder(rows[0].id);
+        break;
+      }
+      case 'FocusSearch': {
+        const pills = Array.from(document.querySelectorAll('#desk-filters .filter-pill'));
+        const cur = pills.findIndex((p) => p.classList.contains('active'));
+        const next = pills[(cur + 1) % pills.length];
+        if (next) next.click();
+        break;
+      }
+      case 'ChangeQty':
+      case 'FocusPatientRx': {
+        const si = $('desk-manual-si');
+        if (si && !si.closest('.hidden') && !si.disabled) { si.focus(); si.select(); }
+        else toast('Manual SI# is only used in Core Mode.', 'ok');
+        break;
+      }
+      case 'ToggleUnit': {
+        const pm = $('desk-pay-method');
+        if (pm && !pm.disabled) pm.focus();
+        break;
+      }
+      case 'CycleDiscount': {
+        const pm = $('desk-pay-method');
+        if (!pm || pm.disabled) break;
+        const methods = ['Cash', 'Card', 'EWallet'];
+        pm.value = methods[(methods.indexOf(pm.value) + 1) % methods.length];
+        pm.dispatchEvent(new Event('change'));
+        toast(`Payment method: ${pm.value}`);
+        break;
+      }
+      case 'HoldCart': {
+        const btn = document.querySelector('#desk-filters .filter-pill[data-filter="unpaid"]');
+        if (btn) btn.click();
+        break;
+      }
+      case 'RecallCart': {
+        const btn = document.querySelector('#desk-filters .filter-pill[data-filter="active"]');
+        if (btn) btn.click();
+        break;
+      }
+      case 'RemoveCartItem':
+      case 'VoidOrder': {
+        if (state.user.role === 'Admin' && state.selectedOrder && state.selectedOrder.orderStatus !== 'Voided') {
+          $('desk-void-btn').click();
+        }
+        break;
+      }
+      case 'ClearCart':
+      case 'CallQueue': {
+        if (state.selectedOrder && state.selectedOrder.orderStatus !== 'Voided') {
+          $('desk-call-btn').click();
+        }
+        break;
+      }
+      case 'TenderCash': {
+        if (!state.selectedOrder || state.selectedOrder.orderStatus === 'Voided' || state.user.role !== 'Admin') break;
+        $('desk-pay-method').value = 'Cash';
+        updateDeskChangeDisplay();
+        const t = $('desk-tendered');
+        t.focus(); t.select();
+        break;
+      }
+      case 'TenderNonCash': {
+        if (!state.selectedOrder || state.selectedOrder.orderStatus === 'Voided' || state.user.role !== 'Admin') break;
+        const pm = $('desk-pay-method');
+        pm.value = pm.value === 'Card' ? 'EWallet' : 'Card';
+        pm.dispatchEvent(new Event('change'));
+        toast(`Payment set to ${pm.value}`);
+        break;
+      }
+      case 'MarkCompleted': {
+        if (state.selectedOrder && state.selectedOrder.paymentStatus === 'Paid' && state.selectedOrder.orderStatus !== 'Completed') {
+          $('desk-complete-btn').click();
+        } else {
+          toast('Accept payment before marking completed.', 'err');
+        }
+        break;
+      }
+      case 'SubmitOrComplete': {
+        if (!state.selectedOrder || state.selectedOrder.orderStatus === 'Voided' || state.user.role !== 'Admin') break;
+        const method = $('desk-pay-method').value;
+        const total = Number(state.selectedOrder.totalAmount || 0);
+        const tendered = method === 'Cash' ? parseFloat($('desk-tendered').value || '0') : total;
+        if (method === 'Cash' && tendered < total) {
+          toast('Enter sufficient cash amount before completing.', 'err');
+          const t = $('desk-tendered');
+          t.focus(); t.select();
+          break;
+        }
+        $('desk-accept-complete-btn').click();
+        break;
+      }
+    }
+    return;
+  }
+
+  // Cashier POS actions
+  switch (actionId) {
+    case 'FocusBarcode': {
+      const bc = $('pos-barcode');
+      bc.focus(); bc.select();
+      break;
+    }
+    case 'FocusSearch': {
+      const s = $('pos-search');
+      s.focus(); s.select();
+      break;
+    }
+    case 'ChangeQty': {
+      const idx = getActiveCartIndex();
+      if (idx < 0) { toast('Cart is empty.', 'err'); break; }
+      const item = state.cart[idx];
+      const input = prompt(`Enter quantity for ${item.name}:`, String(item.quantity));
+      if (input === null) break;
+      const qty = parseInt(input, 10);
+      if (Number.isNaN(qty) || qty <= 0) { toast('Enter a positive whole number.', 'err'); break; }
+      state.cart[idx].quantity = qty;
+      state.selectedCartIndex = idx;
+      await renderCart();
+      break;
+    }
+    case 'ToggleUnit': {
+      const idx = getActiveCartIndex();
+      if (idx < 0) { toast('Cart is empty.', 'err'); break; }
+      state.cart[idx].isPackUnit = !state.cart[idx].isPackUnit;
+      state.selectedCartIndex = idx;
+      await renderCart();
+      toast(`Unit: ${state.cart[idx].isPackUnit ? state.cart[idx].packUnit : state.cart[idx].baseUnit}`);
+      break;
+    }
+    case 'CycleDiscount': {
+      const sel = $('pos-discount-type');
+      const opts = Array.from(sel.options).map((o) => o.value);
+      sel.value = opts[(opts.indexOf(sel.value) + 1) % opts.length];
+      await refreshTaxPreview();
+      toast(`Discount: ${sel.value}`);
+      if (['SeniorCitizen','PWD','SoloParent','NAAC'].includes(sel.value)) {
+        $('pos-discount-id').focus();
+      }
+      break;
+    }
+    case 'HoldCart': {
+      if (state.cart.length === 0) { toast('Nothing in cart to hold.', 'err'); break; }
+      const snapshot = {
+        cart: state.cart,
+        discountType: $('pos-discount-type').value,
+        promoDiscountAmount: $('pos-promo-amount').value,
+        discountIdNumber: $('pos-discount-id').value,
+        discountHolderName: $('pos-discount-holder').value,
+        patientName: $('pos-patient').value,
+        doctorName: $('pos-doctor').value,
+        doctorLicense: $('pos-doctor-lic').value,
+        heldAt: new Date().toLocaleTimeString('en-PH')
+      };
+      saveHeldCarts([...state.heldCarts, snapshot]);
+      state.cart = [];
+      state.selectedCartIndex = -1;
+      $('pos-discount-type').value = 'None';
+      $('pos-promo-amount').value = '0';
+      $('pos-discount-id').value = '';
+      $('pos-discount-holder').value = '';
+      $('pos-patient').value = '';
+      $('pos-doctor').value = '';
+      $('pos-doctor-lic').value = '';
+      await renderCart();
+      toast(`Order held (${state.heldCarts.length} waiting). Press F7 to recall.`);
+      break;
+    }
+    case 'RecallCart': {
+      if (state.heldCarts.length === 0) { toast('No held orders to recall.', 'err'); break; }
+      if (state.cart.length > 0 && !confirm('Replace current cart with the last held order?')) break;
+      const list = [...state.heldCarts];
+      const snap = list.pop();
+      saveHeldCarts(list);
+      state.cart = snap.cart || [];
+      state.selectedCartIndex = state.cart.length - 1;
+      $('pos-discount-type').value = snap.discountType || 'None';
+      $('pos-promo-amount').value = snap.promoDiscountAmount || '0';
+      $('pos-discount-id').value = snap.discountIdNumber || '';
+      $('pos-discount-holder').value = snap.discountHolderName || '';
+      $('pos-patient').value = snap.patientName || '';
+      $('pos-doctor').value = snap.doctorName || '';
+      $('pos-doctor-lic').value = snap.doctorLicense || '';
+      await renderCart();
+      toast(`Recalled order held at ${snap.heldAt}.`);
+      break;
+    }
+    case 'RemoveCartItem':
+    case 'VoidOrder': {
+      const idx = getActiveCartIndex();
+      if (idx < 0) { toast('Cart is empty.', 'err'); break; }
+      const removed = state.cart.splice(idx, 1)[0];
+      state.selectedCartIndex = Math.min(idx, state.cart.length - 1);
+      await renderCart();
+      toast(`Removed ${removed.name}.`);
+      break;
+    }
+    case 'FocusPatientRx': {
+      $('pos-patient').focus();
+      break;
+    }
+    case 'ClearCart': {
+      if (state.cart.length > 0 && !confirm('Clear current order cart and start a new order?')) break;
+      state.cart = [];
+      state.selectedCartIndex = -1;
+      $('pos-discount-type').value = 'None';
+      $('pos-patient').value = '';
+      $('pos-doctor').value = '';
+      $('pos-doctor-lic').value = '';
+      await renderCart();
+      $('pos-barcode').focus();
+      toast('Cart cleared.');
+      break;
+    }
+    case 'TenderCash':
+    case 'TenderNonCash': {
+      toast('Payment is handled at the Admin Desk. Press F12 to send order to queue.');
+      $('pos-checkout-btn').focus();
+      break;
+    }
+    case 'CallQueue': {
+      toast('Queue calling is available on the Admin Desk.');
+      break;
+    }
+    case 'SubmitOrComplete':
+    case 'MarkCompleted': {
+      $('pos-checkout-btn').click();
+      break;
+    }
+  }
 }
 
 // -------- Auth handlers --------
@@ -555,13 +961,23 @@ $('pos-barcode').addEventListener('keydown', async (e) => {
 window.addToCart = (medId, explicitMed) => {
   const med = explicitMed || state.medicines.find((m) => m.id === medId);
   if (!med) return;
-  const existing = state.cart.find((c) => c.medicineId === med.id && !c.isPackUnit);
-  if (existing) existing.quantity += 1;
-  else state.cart.push({ medicineId: med.id, name: `${med.genericName} ${med.strength}`, unitPrice: med.sellingPricePerBaseUnit, baseUnit: med.baseUnit, packUnit: med.packUnit, unitsPerPack: med.unitsPerPack, quantity: 1, isPackUnit: false });
+  const existingIdx = state.cart.findIndex((c) => c.medicineId === med.id && !c.isPackUnit);
+  if (existingIdx >= 0) {
+    state.cart[existingIdx].quantity += 1;
+    state.selectedCartIndex = existingIdx;
+  } else {
+    state.cart.push({ medicineId: med.id, name: `${med.genericName} ${med.strength}`, unitPrice: med.sellingPricePerBaseUnit, baseUnit: med.baseUnit, packUnit: med.packUnit, unitsPerPack: med.unitsPerPack, quantity: 1, isPackUnit: false });
+    state.selectedCartIndex = state.cart.length - 1;
+  }
   renderCart();
 };
 
-window.removeCart = (idx) => { state.cart.splice(idx, 1); renderCart(); };
+window.selectCartRow = (idx) => { state.selectedCartIndex = idx; renderCart(); };
+window.removeCart = (idx) => {
+  state.cart.splice(idx, 1);
+  state.selectedCartIndex = Math.min(idx, state.cart.length - 1);
+  renderCart();
+};
 window.updateCartQty = (idx, val) => { state.cart[idx].quantity = Math.max(1, parseInt(val || '1', 10)); renderCart(); };
 window.updateCartUnit = (idx, val) => { state.cart[idx].isPackUnit = val === 'pack'; renderCart(); };
 
@@ -572,17 +988,17 @@ async function renderCart() {
       const units = c.isPackUnit ? c.quantity * c.unitsPerPack : c.quantity;
       const lineTotal = units * c.unitPrice;
       return `
-        <tr>
+        <tr class="cart-row ${idx === state.selectedCartIndex ? 'selected' : ''}" onclick="selectCartRow(${idx})">
           <td>${esc(c.name)}</td>
-          <td><input type="number" min="1" value="${c.quantity}" style="width:62px;" onchange="updateCartQty(${idx}, this.value)" /></td>
+          <td><input type="number" min="1" value="${c.quantity}" style="width:62px;" onclick="event.stopPropagation()" onchange="updateCartQty(${idx}, this.value)" /></td>
           <td>
-            <select style="width:auto;" onchange="updateCartUnit(${idx}, this.value)">
+            <select style="width:auto;" onclick="event.stopPropagation()" onchange="updateCartUnit(${idx}, this.value)">
               <option value="base" ${!c.isPackUnit ? 'selected' : ''}>${esc(c.baseUnit)}</option>
               <option value="pack" ${c.isPackUnit ? 'selected' : ''}>${esc(c.packUnit)} (x${c.unitsPerPack})</option>
             </select>
           </td>
           <td class="num">${money(lineTotal)}</td>
-          <td><button class="btn btn-danger btn-sm" onclick="removeCart(${idx})">x</button></td>
+          <td><button class="btn btn-danger btn-sm" onclick="event.stopPropagation(); removeCart(${idx})">x</button></td>
         </tr>`;
     }).join('');
   await refreshTaxPreview();
@@ -797,7 +1213,7 @@ $('bir-ejournal-btn').addEventListener('click', () => {
 });
 
 // -------- Settings & Users --------
-$('set-save-btn').addEventListener('click', async () => {
+async function saveAllSettings(overrideShortcutKeys) {
   const enableBir = $('set-bir-enabled').checked;
   if (enableBir && !state.settings.birPosModeEnabled) {
     if (!confirm('WARNING: Only enable BIR POS Mode after BIR Accreditation and Final PTU have been issued. Continue?')) {
@@ -831,13 +1247,23 @@ $('set-save-btn').addEventListener('click', async () => {
         birAccreditationDateIssued: $('set-bir-accred-date').value.trim(),
         birDeveloperName: $('set-bir-dev-name').value.trim(),
         birDeveloperTin: $('set-bir-dev-tin').value.trim(),
-        birDeveloperAddress: $('set-bir-dev-addr').value.trim()
+        birDeveloperAddress: $('set-bir-dev-addr').value.trim(),
+        shortcutKeys: overrideShortcutKeys || readShortcutEditorValues()
       })
     });
     applyModeUi();
+    renderShortcutEditor();
+    renderFunctionKeyBar();
     if (state.selectedOrder) renderDeskDetail(state.selectedOrder, true);
-    toast('Settings saved.');
+    toast('Settings & shortcuts saved.');
   } catch (e) { toast(e.message, 'err'); }
+}
+
+$('set-save-btn').addEventListener('click', () => saveAllSettings());
+$('set-save-keys-btn').addEventListener('click', () => saveAllSettings());
+$('set-reset-keys-btn').addEventListener('click', () => {
+  if (!confirm('Reset all F1–F12 shortcuts back to supermarket defaults?')) return;
+  saveAllSettings({ ...DEFAULT_SHORTCUTS });
 });
 
 $('set-test-print-btn').addEventListener('click', async () => {
